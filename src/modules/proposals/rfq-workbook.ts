@@ -25,11 +25,16 @@ import {
   quoteOptionsOf,
   type CatalogItem,
   type Cover,
+  type FireGroup,
   type ProposalRecord,
 } from '../../shared/index.ts';
 import ExcelJS from 'exceljs';
 import type { ClientDoc } from '../clients/client.model.ts';
-import { BURGLARY_CONTENTS_LABEL, burglaryContentsLines } from './burglary-breakdown.ts';
+import {
+  BURGLARY_CONTENTS_LABEL,
+  STOCK_TOTAL_LABEL,
+  burglaryContentsLines,
+} from './burglary-breakdown.ts';
 import {
   COVER_TICK,
   COVER_TICK_ARGB,
@@ -599,11 +604,42 @@ export function schedule(
  * Fire & Burglary per location in the client's Data Sheet layout: the 7 numbered items with their
  * sub-items (headings 1, 2 and 5 show the sum of theirs), the total,
  * then hypothecation and stock in open space.
+ *
+ * Two columns: Proposed Option 1 (each item's sum insured at the location) and Proposed Option 2,
+ * the latter only when the case asks for Option 2, as on the schedule. Option 2 is entered per Fire
+ * line for the whole case, not per item or location, so it sits on the row that stands for the
+ * line (headings 1 and 5, the single-item lines, item 6 or its stock total with 6a) and on the
+ * total. With several locations it cannot be split between them: the column then stays blank and
+ * a note points to the schedule.
  */
 function fireByLocation(workbook: ExcelJS.Workbook, record: ProposalRecord) {
   const sheet = workbook.addWorksheet('fire by location');
-  sheet.columns = [{ width: 6 }, { width: 70 }, { width: 22 }];
-  title(sheet, 'FIRE & BURGLARY — SUM INSURED BY LOCATION (OPTION 1)', 3);
+  const withOption2 = quoteOptionsOf(record).includes('P2');
+  const span = withOption2 ? 4 : 3;
+  const amountColumns = withOption2 ? [3, 4] : [3];
+  sheet.columns = [
+    { width: 6 },
+    { width: 70 },
+    { width: 22 },
+    ...(withOption2 ? [{ width: 22 }] : []),
+  ];
+  title(sheet, 'FIRE & BURGLARY — SUM INSURED BY LOCATION', span);
+  // Option 2 per line is the case's: placed per location only when the case has one location.
+  const single = record.locations.length === 1;
+  const lineOf = new Map(record.fire.groups.map((line) => [line.group, line]));
+  const option2Of = (group: FireGroup) => (single ? (lineOf.get(group)?.proposed2 ?? null) : null);
+  const figures = (option1: string | number | null, option2: string | null = null) => [
+    option1,
+    ...(withOption2 ? [option2 === null ? null : amount(option2) || null] : []),
+  ];
+  if (withOption2 && !single) {
+    const note = sheet.addRow([
+      null,
+      'Proposed Option 2 is entered per Fire line for all the locations together; see the schedule for its figures.',
+    ]);
+    note.getCell(2).alignment = { wrapText: true };
+    note.font = { italic: true };
+  }
   for (const location of record.locations) {
     sheet.addRow([]);
     const place = location.location;
@@ -622,7 +658,12 @@ function fireByLocation(workbook: ExcelJS.Workbook, record: ProposalRecord) {
           .join(' · '),
       ]);
     }
-    header(sheet, ['S No', 'Description', 'Sum Insured']);
+    header(sheet, [
+      'S No',
+      'Description',
+      'Proposed Option 1',
+      ...(withOption2 ? ['Proposed Option 2'] : []),
+    ]);
     const saved = new Map(location.fire.map((item) => [item.key, item]));
     // Items with no area, rate or sum insured are left out, and so is a heading with nothing under it.
     const itemFilled = (key: string) => {
@@ -639,7 +680,8 @@ function fireByLocation(workbook: ExcelJS.Workbook, record: ProposalRecord) {
     for (const item of FIRE_ITEMS) {
       const groupFilled =
         FIRE_ITEMS.some((other) => other.group === item.group && itemFilled(other.key)) ||
-        (item.group === 'BUILDING' && buildings.length > 0);
+        (item.group === 'BUILDING' && buildings.length > 0) ||
+        option2Of(item.group) !== null;
       if (!groupFilled) continue;
       const heading = FIRE_ITEM_HEADINGS[item.group];
       if (heading && !headed.has(item.group)) {
@@ -650,27 +692,37 @@ function fireByLocation(workbook: ExcelJS.Workbook, record: ProposalRecord) {
           .reduce((total, value) => total + Number(value), 0);
         const buildingsSubtotal = item.group === 'BUILDING' ? Number(location.buildingsTotal) : 0;
         const subtotal = itemsSubtotal + buildingsSubtotal;
-        const row = sheet.addRow([String(itemSeq++), heading.label, subtotal || null]);
+        const row = sheet.addRow([
+          String(itemSeq++),
+          heading.label,
+          ...figures(subtotal || null, option2Of(item.group)),
+        ]);
         row.font = { bold: true };
         row.getCell(1).alignment = { horizontal: 'center' };
         row.getCell(2).alignment = { wrapText: true };
-        money(row, [3]);
+        money(row, amountColumns);
         // D1: list each building under the Building heading, with its area, rate and sum insured.
         if (item.group === 'BUILDING') {
           buildings.forEach((building, index) => {
             const buildingRow = sheet.addRow([
               null,
               building.name ?? `Building ${index + 1}`,
-              amount(building.sumInsured) || null,
+              ...figures(amount(building.sumInsured) || null),
             ]);
             buildingRow.getCell(2).alignment = { wrapText: true, indent: 2 };
-            money(buildingRow, [3]);
+            money(buildingRow, amountColumns);
           });
         }
       }
       // An item's own line stays, without figures, when only its sub-items are filled (6 over 6a).
       const parent = heading === undefined && item.number.length === 1;
       if (!itemFilled(item.key) && !parent) continue;
+      // The line's Option 2 goes on its own item, or on a stock total when 6a is shown too.
+      const subsShown =
+        parent &&
+        FIRE_ITEMS.some(
+          (other) => other.group === item.group && other.number.length > 1 && itemFilled(other.key),
+        );
       const values = saved.get(item.key);
       const sub = heading !== undefined || item.number.length > 1;
       let subLetter = '';
@@ -684,15 +736,38 @@ function fireByLocation(workbook: ExcelJS.Workbook, record: ProposalRecord) {
       const row = sheet.addRow([
         sub ? null : String(itemSeq++),
         sub ? `${subLetter}) ${item.label}` : item.label,
-        values ? amount(values.sumInsured) || null : null,
+        ...figures(
+          values ? amount(values.sumInsured) || null : null,
+          parent && !subsShown ? option2Of(item.group) : null,
+        ),
       ]);
       row.getCell(1).alignment = { horizontal: 'center' };
       row.getCell(2).alignment = { wrapText: true, indent: sub ? 2 : 0 };
-      money(row, [3]);
+      money(row, amountColumns);
+      // After the last shown sub-item of 6: the line's total, carrying its Option 2.
+      const lastOfGroup = !FIRE_ITEMS.slice(FIRE_ITEMS.indexOf(item) + 1).some(
+        (other) => other.group === item.group && itemFilled(other.key),
+      );
+      if (sub && heading === undefined && lastOfGroup && option2Of(item.group) !== null) {
+        const groupTotal = FIRE_ITEMS.filter((other) => other.group === item.group)
+          .map((other) => saved.get(other.key)?.sumInsured ?? '0')
+          .reduce((total, value) => total + Number(value), 0);
+        const stockTotal = sheet.addRow([
+          null,
+          STOCK_TOTAL_LABEL,
+          ...figures(groupTotal || null, option2Of(item.group)),
+        ]);
+        stockTotal.font = { bold: true };
+        money(stockTotal, amountColumns);
+      }
     }
-    const total = sheet.addRow([null, 'Total sum insured', amount(location.fireTotal)]);
+    const total = sheet.addRow([
+      null,
+      'Total sum insured',
+      ...figures(amount(location.fireTotal), single ? record.fire.proposed2 : null),
+    ]);
     total.font = { bold: true };
-    money(total, [3]);
+    money(total, amountColumns);
     const extras = [
       [HYPOTHECATION_LABEL, location.hypothecation],
       [OPEN_STOCK_LABEL, location.openStock],

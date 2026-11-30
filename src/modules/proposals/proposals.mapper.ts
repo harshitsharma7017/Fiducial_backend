@@ -340,11 +340,10 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
   const byCode = new Map(doc.sections.map((section) => [section.code, section]));
   const existing = existingColumn(doc);
   const coverNames = new Map(context.sections.map((section) => [section.code, section.addons]));
-  // D3 (Option A): Burglary contents = Total Fire − buildings (the dynamic buildings only).
-  // The buildings aggregate across every location is deducted exactly once; the Building line's
-  // civil-structure items (Compound wall, False ceiling, Plinth & Foundation) stay in the base.
-  const allBuildingsTotal = sumOf(locations.map((location) => buildingsTotal(location)));
-  const contents = contentsTotals(totals, allBuildingsTotal);
+  // D3 (Option A): Burglary contents = Total Fire − buildings (the dynamic buildings only), the
+  // same rule for every case type; the Building line's civil-structure items (Compound wall, False
+  // ceiling, Plinth & Foundation) stay in the base. A renewal's typed Fire Option 1 counts per line.
+  const contents = contentsTotals(totals, locations);
   const isRenewal = continuesPolicy(doc.type);
   // Existing fire contents (all groups except BUILDING) for Burglary in renewals.
   const existingFireContents =
@@ -358,18 +357,6 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
   const existingFireContentsStr =
     existingFireContents && !existingFireContents.isZero() ? existingFireContents.toFixed() : null;
 
-  const typedFireOption1Lines = isRenewal
-    ? (doc.fireOption1 ?? [])
-        .filter((line) => line.group !== 'BUILDING')
-        .map((line) => str(line.amount))
-        .filter((val): val is string => val !== null && val !== '')
-    : [];
-  const typedFireOption1Contents =
-    typedFireOption1Lines.length > 0
-      ? typedFireOption1Lines.reduce((sum, val) => sum.plus(new Decimal(val)), new Decimal(0))
-      : null;
-  const hasTypedFireOption1 = typedFireOption1Lines.length > 0;
-
   const sections = orderedSections(context).flatMap(({ code, name, active }) => {
     const section = byCode.get(code);
     const included = section?.included ?? false;
@@ -377,12 +364,9 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
     const basis = hasBasis(code) ? (section?.basis ?? null) : null;
     // C-3: with a basis, Burglary's sum insured is the Fire contents, so it follows them.
     const fromContents = code === 'BURGLARY' && basis !== null;
+    // The same rule for new business, renewal and roll-on (see contentsTotals).
     const proposed1 = fromContents
-      ? isRenewal
-        ? hasTypedFireOption1
-          ? typedFireOption1Contents!.toFixed()
-          : null
-        : contents.proposed1.toFixed()
+      ? contents.proposed1.toFixed()
       : section
         ? str(section.proposed1)
         : null;

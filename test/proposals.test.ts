@@ -290,7 +290,14 @@ describe('new-business proposals', () => {
     expect(partial.body.locations[0].risk.fireFighting).toBe('Extinguishers and hydrant');
     expect(partial.body.fire).toMatchObject({ proposed1: '2700000', proposed2: '1000000' });
     expect(partial.body.fire.groups.find((g: { group: string }) => g.group === 'BUILDING')).toEqual(
-      { group: 'BUILDING', existing: null, proposed1: '2000000', proposed2: null, proposed3: null },
+      {
+        group: 'BUILDING',
+        existing: null,
+        proposed1: '2000000',
+        proposed2: null,
+        proposed3: null,
+        typedOption1: null,
+      },
     );
 
     const complete = await request(app)
@@ -575,6 +582,94 @@ describe('new-business proposals', () => {
     const schedule = JSON.stringify(workbook.getWorksheet('schedule')!.getSheetValues());
     expect(schedule).toContain('Plant 1: State Bank of India, Pune');
     expect(schedule).toContain('Plant 1: Steel coils in the yard');
+  });
+
+  it('prints Fire by location with Proposed Option 1 and Proposed Option 2 columns', async () => {
+    const fireOf = async (
+      locationIds: string[],
+      fireOption2: { group: string; amount: string }[],
+    ) => {
+      const { body: proposal } = await create(manager, locationIds).expect(201);
+      await request(app)
+        .put(`/api/v1/proposals/${proposal.id}/data-sheet`)
+        .set(bearer(manager))
+        .send(
+          dataSheet({
+            locations: locationIds.map((locationId) => ({
+              locationId,
+              fire: [
+                { key: 'GENSET', sqFt: '', ratePerSqFt: '', amount: '1000' },
+                { key: 'STOCKS', sqFt: '', ratePerSqFt: '', amount: '4000' },
+                { key: 'STOCKS_THIRD_PARTY', sqFt: '', ratePerSqFt: '', amount: '500' },
+              ],
+              hypothecation: '',
+              openStock: '',
+              risk: risk(),
+            })),
+            sections: [],
+            fireOption2,
+          }),
+        )
+        .expect(200);
+      const response = await request(app)
+        .get(`/api/v1/proposals/${proposal.id}/rfq`)
+        .set(bearer(manager))
+        .buffer(true)
+        .parse((res, callback) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', () => callback(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(response.body as never);
+      const rows = workbook
+        .getWorksheet('fire by location')!
+        .getSheetValues()
+        .flatMap((row) => (Array.isArray(row) ? [row.slice(1, 5)] : []));
+      return { rows, find: (label: string) => rows.find((row) => row[1] === label) };
+    };
+    const plant = 'All types of Plant and Machinery and all its accessories';
+    const stocks = 'Total - All types of stock (6 and 6a)';
+
+    // One location: the lines' Option 2 sit on the rows that stand for the lines, and the total.
+    const one = await fireOf(
+      [plant1],
+      [
+        { group: 'PLANT_MACHINERY', amount: '1500' },
+        { group: 'STOCKS', amount: '6000' },
+      ],
+    );
+    const text = JSON.stringify(one.rows);
+    expect(text).toContain('FIRE & BURGLARY — SUM INSURED BY LOCATION');
+    expect(text).not.toContain('OPTION 1)');
+    expect(one.rows).toContainEqual([
+      'S No',
+      'Description',
+      'Proposed Option 1',
+      'Proposed Option 2',
+    ]);
+    expect(one.find(plant)?.slice(2)).toEqual([1000, 1500]);
+    expect(one.find('a) Genset and all its accessories')?.slice(2)).toEqual([1000]);
+    expect(one.find(stocks)?.slice(2)).toEqual([4500, 6000]);
+    expect(one.find('Total sum insured')?.slice(2)).toEqual([5500, 7500]);
+
+    // Several locations: Option 2 is the case's, so it is not split; a note points to the schedule.
+    const two = await fireOf([plant1, plant2], [{ group: 'STOCKS', amount: '6000' }]);
+    expect(
+      two.rows.some(
+        (row) => typeof row[1] === 'string' && row[1].startsWith('Proposed Option 2 is entered'),
+      ),
+    ).toBe(true);
+    expect(two.find(stocks)).toBeUndefined();
+    expect(two.rows.filter((row) => row[1] === 'Total sum insured').map((row) => row[3])).toEqual([
+      undefined,
+      undefined,
+    ]);
+
+    // No Option 2 asked: one figures column, as on the schedule.
+    const none = await fireOf([plant1], []);
+    expect(none.rows).toContainEqual(['S No', 'Description', 'Proposed Option 1']);
   });
 
   it('D-4 and D-5: saves each section’s lines and annexure, and annexure totals give the sum insured', async () => {
