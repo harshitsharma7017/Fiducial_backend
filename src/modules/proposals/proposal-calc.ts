@@ -135,23 +135,34 @@ export function fireTotals(
  *
  * where "Building Sum Insured" is the dynamic buildings only (D1). The civil-structure sub-items of
  * the Building line — Compound wall, False ceiling and **Plinth & Foundation** — are NOT deducted;
- * they stay in the Burglary base. So contents = every Fire group's sum insured minus just the
- * buildings. Option 2 does the same for the second figure when one is entered (buildings never
- * carry an Option 2, so only the typed line figures contribute).
+ * they stay in the Burglary base. Option 2 does the same for the second figure when one is entered
+ * (buildings never carry an Option 2, so only the typed line figures contribute).
  *
- * `buildingsTotal` is the aggregate sum insured of every building across every location, passed in
- * so the deduction is applied exactly once.
+ * One rule for new business, renewal and roll-on: each non-building line counts at its Option 1 as
+ * `fireTotals` gives it (the typed figure on a renewal or roll-on where one is entered, otherwise
+ * the locations' items). The Building line's typed figure cannot be split into buildings and
+ * civil-structure items, so the Building line always counts its locations' civil-structure items.
+ * With nothing typed this is exactly Total Fire − buildings.
  */
 export function contentsTotals(
   totals: FireTotals,
-  buildingsTotal: Decimal,
+  locations: readonly LocationValues[],
 ): {
   proposed1: Decimal;
   proposed2: Decimal | null;
 } {
-  // Option A: Total Fire minus the buildings. Compound wall / False ceiling / Plinth & Foundation
-  // (the Building group's fixed civil-structure items) remain in the Burglary base.
-  const proposed1 = totals.proposed1.minus(buildingsTotal);
+  // Option A: the Building line's civil-structure items (Compound wall / False ceiling / Plinth &
+  // Foundation) remain in the Burglary base; the buildings do not.
+  const civilItems = sumOf(
+    locations.flatMap((location) =>
+      location.fire
+        .filter((item) => ITEM_BY_KEY.get(item.key)?.group === 'BUILDING')
+        .map(itemSumInsured),
+    ),
+  );
+  const proposed1 = sumOf(
+    totals.groups.flatMap((line) => (line.group === 'BUILDING' ? [] : [line.proposed1])),
+  ).plus(civilItems);
   // Option 2 is entered per Fire line, not per item: the BUILDING line's Option 2 is one typed
   // figure that represents the whole building line (buildings included) and cannot be split into a
   // buildings-only part, so it stays excluded from the Burglary base — the same as before D3.

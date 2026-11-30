@@ -143,7 +143,7 @@ describe('contentsTotals (D3 — Burglary Option A)', () => {
   const burglaryContents = (
     locations: readonly LocationValues[],
     option2: ReadonlyMap<FireGroup, string | null> = new Map(),
-  ) => contentsTotals(fireTotals(locations, option2), sumOf(locations.map(buildingsTotal)));
+  ) => contentsTotals(fireTotals(locations, option2), locations);
 
   it('Test 1: deducts only the building; Plinth & Foundation stays in the base', () => {
     // Total Fire 10,000,000 = building 4,000,000 + Plinth & Foundation 1,000,000 + stocks 5,000,000.
@@ -273,5 +273,37 @@ describe('contentsTotals (D3 — Burglary Option A)', () => {
       ['STOCKS', '7000000'],
     ]);
     expect(burglaryContents([location], option2).proposed2?.toFixed()).toBe('7000000');
+  });
+});
+
+// Renewal and roll-on follow the same Burglary rule as new business: a line's typed Fire Option 1
+// replaces its locations' items, and nothing typed falls back to the locations (as Fire does).
+describe('contentsTotals with a typed Fire Option 1 (renewal and roll-on)', () => {
+  const location: LocationValues = {
+    name: 'Plant 1',
+    buildings: [building({ amount: '4000000' })],
+    fire: [item('PLINTH_FOUNDATION', { amount: '1000000' }), item('STOCKS', { amount: '5000000' })],
+  };
+  const contentsWith = (typed: ReadonlyMap<FireGroup, string | null>) =>
+    contentsTotals(fireTotals([location], new Map(), new Map(), typed), [location]).proposed1;
+
+  it('falls back to the locations when nothing is typed, as new business does', () => {
+    expect(contentsWith(new Map()).toFixed()).toBe('6000000');
+  });
+
+  it('uses a typed line in place of its locations, keeping the civil-structure items', () => {
+    // Stocks typed 8,000,000 + Plinth & Foundation 1,000,000.
+    expect(contentsWith(new Map([['STOCKS', '8000000']])).toFixed()).toBe('9000000');
+  });
+
+  it('keeps the civil-structure items when the Building line is typed (it cannot be split)', () => {
+    expect(
+      contentsWith(
+        new Map([
+          ['BUILDING', '2000000'],
+          ['STOCKS', '8000000'],
+        ]),
+      ).toFixed(),
+    ).toBe('9000000');
   });
 });
