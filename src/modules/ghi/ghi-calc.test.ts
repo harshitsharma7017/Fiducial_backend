@@ -350,3 +350,31 @@ describe('quote against the RFQ', () => {
     );
   });
 });
+
+describe('compareTerms with removed benefits', () => {
+  it('leaves a removed standard benefit out of the comparison', () => {
+    const keys = (removedBenefits: ReturnType<typeof emptyGhiRequirements>['removedBenefits']) =>
+      compareTerms({ ...emptyGhiRequirements(), removedBenefits }, emptyGhiQuoteTerms()).map(
+        (row) => row.key,
+      );
+    const all = keys([]);
+    expect(all).toEqual(
+      expect.arrayContaining([
+        'maternity.covered',
+        'maternity.normalLimit',
+        'maternity.newbornCovered',
+        'preExistingDiseases',
+        'waivers.firstYearExclusions',
+      ]),
+    );
+    const left = keys(['maternity', 'preExistingDiseases', 'firstYearExclusions']);
+    expect(left).not.toContain('maternity.covered');
+    expect(left).not.toContain('maternity.normalLimit');
+    expect(left).not.toContain('maternity.cesareanLimit');
+    expect(left).not.toContain('preExistingDiseases');
+    expect(left).not.toContain('waivers.firstYearExclusions');
+    // The rest stays: the new-born answer is a benefit of its own.
+    expect(left).toContain('maternity.newbornCovered');
+    expect(left).toContain('waivers.twoYearExclusions');
+  });
+});

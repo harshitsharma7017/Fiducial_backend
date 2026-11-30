@@ -18,6 +18,7 @@ import {
   type GhiRequirementsInput,
   type SetGhiInsurersRequest,
   type UpdateGhiCaseRequest,
+  withoutRemovedBenefits,
 } from '../../shared/index.ts';
 import { Types, type QueryFilter, type mongo } from 'mongoose';
 import { withTransaction } from '../../lib/db.ts';
@@ -418,7 +419,10 @@ export async function saveRequirements(
 ): Promise<GhiCaseRecord> {
   const doc = await loadCase(id);
   assertEditable(doc);
-  input = { ...input, addons: await checkEbAddons(input.addons, doc.requirements.addons) };
+  input = withoutRemovedBenefits({
+    ...input,
+    addons: await checkEbAddons(input.addons, doc.requirements.addons),
+  });
   // Moved from the Data Sheet schema (design D6): with a plan, the plan says who is covered.
   if (
     input.parentsCoPayPercent !== null &&

@@ -157,6 +157,66 @@ export const GHI_WAIVER_LABELS: Record<GhiWaiver, string> = {
   preExistingWaitingPeriod: 'Pre-existing disease waiting period waived',
 };
 
+/**
+ * The Data Sheet's standard benefits and waivers a case can remove (not asked, not printed, not
+ * compared): removing maternity also removes its limits.
+ */
+export const GHI_BENEFITS = [
+  'maternity',
+  'newbornCovered',
+  'nineMonthWaiver',
+  'preExistingDiseases',
+  ...GHI_WAIVERS,
+] as const;
+export type GhiBenefit = (typeof GHI_BENEFITS)[number];
+export const GHI_BENEFIT_LABELS: Record<GhiBenefit, string> = {
+  maternity: 'Maternity covered',
+  newbornCovered: 'New-born baby covered from day 1',
+  nineMonthWaiver: '9-month maternity waiting period waived',
+  preExistingDiseases: 'Pre-existing diseases covered',
+  ...GHI_WAIVER_LABELS,
+};
+/** Benefits or waivers of the case's own, besides the standard ones. */
+export const MAX_GHI_CUSTOM_BENEFITS = 30;
+export const GhiCustomBenefitSchema = z.strictObject({
+  name: z.string().trim().min(1, 'Name the benefit').max(200, 'This is too long'),
+  /** Yes, no, or not stated (null). */
+  answer: z.boolean().nullable(),
+  note: blankAsNull(z.string().trim().max(500, 'This is too long')),
+});
+export type GhiCustomBenefit = z.infer<typeof GhiCustomBenefitSchema>;
+
+/**
+ * The requirements with each removed standard benefit cleared, so nothing removed is asked: the
+ * API saves this. Removing maternity clears its limits too.
+ */
+export function withoutRemovedBenefits<
+  T extends Pick<GhiRequirementsInput, 'maternity' | 'preExistingDiseases' | 'waivers'> & {
+    removedBenefits?: readonly GhiBenefit[];
+  },
+>(requirements: T): T {
+  const removed = new Set(requirements.removedBenefits ?? []);
+  if (removed.size === 0) return requirements;
+  const maternity = { ...requirements.maternity };
+  if (removed.has('maternity')) {
+    maternity.covered = null;
+    maternity.normalLimit = null;
+    maternity.cesareanLimit = null;
+  }
+  if (removed.has('newbornCovered')) maternity.newbornCovered = null;
+  if (removed.has('nineMonthWaiver')) maternity.nineMonthWaiver = null;
+  const waivers = { ...requirements.waivers };
+  for (const waiver of GHI_WAIVERS) if (removed.has(waiver)) waivers[waiver] = null;
+  return {
+    ...requirements,
+    maternity,
+    preExistingDiseases: removed.has('preExistingDiseases')
+      ? { covered: null, note: null }
+      : requirements.preExistingDiseases,
+    waivers,
+  };
+}
+
 /** The census relationship groups whose age limits are set per case (G3). */
 export const GHI_AGE_GROUPS = ['employee', 'spouse', 'child', 'parent'] as const;
 export type GhiAgeGroup = (typeof GHI_AGE_GROUPS)[number];
@@ -280,11 +340,36 @@ export const GhiRequirementsInputSchema = z
     ),
     /** The date ages are worked out on; blank: the policy start, else the day the case was created. */
     ageReferenceDate: blankAsNull(z.iso.date({ error: 'Enter a date' })),
-    /** Add-on covers from the Employee Benefits add-on list. */
+    /** Standard benefits and waivers removed from this case: not asked, printed or compared. */
+    removedBenefits: z
+      .array(z.enum(GHI_BENEFITS))
+      .max(GHI_BENEFITS.length)
+      .refine((values) => new Set(values).size === values.length, 'Each benefit once')
+      .default([]),
+    /** The case's own benefits and waivers, printed on the documents as asked. */
+    customBenefits: z
+      .array(GhiCustomBenefitSchema)
+      .max(MAX_GHI_CUSTOM_BENEFITS, `Add at most ${MAX_GHI_CUSTOM_BENEFITS} benefits`)
+      .default([]),
+    /** Add-on covers: from the Employee Benefits add-on list, or typed for this case. */
     addons: EbAddonsSchema,
     otherRequirements: OptionalText(2000),
   })
   .superRefine((input, context) => {
+    const benefitNames = new Set(
+      Object.values(GHI_BENEFIT_LABELS).map((label) => label.toLowerCase()),
+    );
+    input.customBenefits.forEach((benefit, index) => {
+      const key = benefit.name.toLowerCase();
+      if (benefitNames.has(key)) {
+        context.addIssue({
+          code: 'custom',
+          path: ['customBenefits', index, 'name'],
+          message: 'There is already a benefit with this name',
+        });
+      }
+      benefitNames.add(key);
+    });
     const years = input.claims.map((claim) => claim.policyYear);
     if (new Set(years).size !== years.length) {
       context.addIssue({ code: 'custom', path: ['claims'], message: 'Each policy year once' });
@@ -362,6 +447,8 @@ export function emptyGhiRequirements(): GhiRequirementsInput {
     claims: [],
     ageLimits: { employee: noLimit, spouse: noLimit, child: noLimit, parent: noLimit },
     ageReferenceDate: null,
+    removedBenefits: [],
+    customBenefits: [],
     addons: [],
     otherRequirements: null,
   };

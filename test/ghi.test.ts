@@ -131,6 +131,8 @@ const requirements = (): GhiRequirementsInput => ({
   },
   ageReferenceDate: REFERENCE_DATE,
   addons: [],
+  removedBenefits: [],
+  customBenefits: [],
   otherRequirements: 'Cashless at network hospitals in Mumbai and Pune',
 });
 
@@ -372,40 +374,101 @@ describe('group health case (G1, G2)', () => {
     ).toEqual(['75.00', '50.00', null]);
   });
 
-  it('takes add-on covers only from the Employee Benefits add-on list', async () => {
-    await request(app)
-      .post('/api/v1/catalog/addons')
-      .set(bearer(admin))
-      .send({
-        list: 'EMPLOYEE_BENEFITS',
-        seq: 1,
-        name: 'Ambulance cover',
-        kind: null,
-        limit: null,
-        active: true,
-      })
-      .expect(201);
-    const unknown = await request(app)
+  it('takes add-on covers from the Employee Benefits add-on list, or typed for the case', async () => {
+    for (const [seq, name, active] of [
+      [1, 'Ambulance cover', true],
+      [2, 'Gym membership', false],
+    ] as const) {
+      await request(app)
+        .post('/api/v1/catalog/addons')
+        .set(bearer(admin))
+        .send({ list: 'EMPLOYEE_BENEFITS', seq, name, kind: null, limit: null, active })
+        .expect(201);
+    }
+    // A master cover switched off is refused.
+    const off = await request(app)
       .put(c('/requirements'))
       .set(bearer(exec))
       .send({ ...requirements(), addons: ['Ambulance cover', 'Gym membership'] })
       .expect(400);
-    expect(unknown.body.details).toEqual([
+    expect(off.body.details).toEqual([
       expect.objectContaining({
         path: 'addons.1',
         message: 'Gym membership is not an active add-on of the Employee Benefits list',
       }),
     ]);
-    // Spelled as the master spells it.
+    // A master cover is spelled as the master spells it; the case's own covers are kept as typed.
     const saved = await request(app)
       .put(c('/requirements'))
       .set(bearer(exec))
-      .send({ ...requirements(), addons: ['ambulance COVER'] })
+      .send({
+        ...requirements(),
+        addons: ['ambulance COVER', ' Lasik surgery ', 'Dental cover'],
+      })
       .expect(200);
-    expect(saved.body.requirements.addons).toEqual(['Ambulance cover']);
+    expect(saved.body.requirements.addons).toEqual([
+      'Ambulance cover',
+      'Lasik surgery',
+      'Dental cover',
+    ]);
     const preview = (await request(app).get(c('/rfq/preview')).set(bearer(readOnly)).expect(200))
       .body;
-    expect(preview.sheets[0].rows).toContainEqual(['Add-on covers', 'Ambulance cover']);
+    expect(preview.sheets[0].rows).toContainEqual([
+      'Add-on covers',
+      'Ambulance cover; Lasik surgery; Dental cover',
+    ]);
+    await request(app).put(c('/requirements')).set(bearer(exec)).send(requirements()).expect(200);
+  });
+
+  it('removes standard benefits and adds the case’s own, on the Data Sheet and the RFQ', async () => {
+    const saved = await request(app)
+      .put(c('/requirements'))
+      .set(bearer(exec))
+      .send({
+        ...requirements(),
+        removedBenefits: ['maternity', 'initialWaitingPeriod'],
+        customBenefits: [
+          { name: 'Lasik covered', answer: true, note: 'Above 7 dioptres' },
+          { name: 'Domiciliary treatment', answer: null, note: '' },
+        ],
+      })
+      .expect(200);
+    const kept = saved.body.requirements;
+    // Removed: cleared, so nothing removed is asked.
+    expect(kept.maternity).toMatchObject({ covered: null, normalLimit: null, cesareanLimit: null });
+    expect(kept.waivers.initialWaitingPeriod).toBeNull();
+    expect(kept.removedBenefits).toEqual(['maternity', 'initialWaitingPeriod']);
+    expect(kept.customBenefits).toEqual([
+      { name: 'Lasik covered', answer: true, note: 'Above 7 dioptres' },
+      { name: 'Domiciliary treatment', answer: null, note: null },
+    ]);
+    expect(saved.body.missing).not.toContain('Maternity: covered or not');
+    expect(saved.body.missing).not.toContain('30-day initial waiting period waived');
+    const rows = (
+      await request(app).get(c('/rfq/preview')).set(bearer(readOnly)).expect(200)
+    ).body.sheets[0].rows.map((row: string[]) => row[0]);
+    expect(rows).not.toContain('Maternity');
+    expect(rows).not.toContain('30-day initial waiting period waived');
+    expect(rows).toContain('First-year exclusions waived');
+    const all = (await request(app).get(c('/rfq/preview')).set(bearer(readOnly)).expect(200)).body
+      .sheets[0].rows;
+    expect(all).toContainEqual(['Lasik covered', 'Yes (Above 7 dioptres)']);
+    expect(all).toContainEqual(['Domiciliary treatment', 'Not stated']);
+    // An own benefit cannot take a standard one's name.
+    const clash = await request(app)
+      .put(c('/requirements'))
+      .set(bearer(exec))
+      .send({
+        ...requirements(),
+        customBenefits: [{ name: 'Maternity covered', answer: true, note: null }],
+      })
+      .expect(400);
+    expect(clash.body.details).toEqual([
+      expect.objectContaining({
+        path: 'customBenefits.0.name',
+        message: 'There is already a benefit with this name',
+      }),
+    ]);
     await request(app).put(c('/requirements')).set(bearer(exec)).send(requirements()).expect(200);
   });
 

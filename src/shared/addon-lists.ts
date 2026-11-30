@@ -34,8 +34,9 @@ export const EB_ADDON_LIST = 'EMPLOYEE_BENEFITS' satisfies AddonList;
 export const MAX_EB_ADDONS = 50;
 
 /**
- * The add-on covers asked for on an Employee Benefits case, by name from the Employee Benefits
- * list of the add-on master (checked against it by the API). Missing on cases saved before: none.
+ * The add-on covers asked for on an Employee Benefits case: names from the Employee Benefits list
+ * of the add-on master (spelled as the master spells them by the API), or typed for the case.
+ * Missing on cases saved before: none.
  */
 export const EbAddonsSchema = z
   .array(z.string().trim().min(1).max(300))
