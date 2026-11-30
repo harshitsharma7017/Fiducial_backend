@@ -13,6 +13,7 @@ import {
   GHI_RELATIONSHIPS,
   GHI_RELATIONSHIP_LABELS,
   GHI_ROOM_RENT_KIND_LABELS,
+  GHI_BENEFIT_LABELS,
   GHI_WAIVERS,
   GHI_WAIVER_LABELS,
   formatDate,
@@ -91,10 +92,70 @@ function insuredRows(record: GhiCaseRecord): SheetRow[] {
   ];
 }
 
+/**
+ * The benefits and waivers asked for: the standard ones the case keeps, then the case's own. A
+ * removed standard benefit is not printed.
+ */
+function benefitRows(requirements: GhiCaseRecord['requirements']): SheetRow[] {
+  const removed = new Set(requirements.removedBenefits ?? []);
+  const maternity = requirements.maternity;
+  const maternityParts = [
+    ...(removed.has('newbornCovered')
+      ? []
+      : [`new-born from day 1: ${yesNo(maternity.newbornCovered)}`]),
+    ...(removed.has('nineMonthWaiver')
+      ? []
+      : [`9-month waiting period waived: ${yesNo(maternity.nineMonthWaiver)}`]),
+  ];
+  const rows: SheetRow[] = [];
+  if (!removed.has('maternity')) {
+    rows.push(
+      label(
+        'Maternity',
+        maternity.covered === null
+          ? 'Not stated'
+          : maternity.covered
+            ? [
+                `Covered. Normal delivery ${rupeesText(maternity.normalLimit)}`,
+                `caesarean ${rupeesText(maternity.cesareanLimit)}`,
+                ...maternityParts,
+              ].join('; ')
+            : 'Not covered',
+      ),
+    );
+  } else {
+    // Maternity itself removed: the new-born and 9-month answers kept stand on their own.
+    if (!removed.has('newbornCovered')) {
+      rows.push(label(GHI_BENEFIT_LABELS.newbornCovered, yesNo(maternity.newbornCovered)));
+    }
+    if (!removed.has('nineMonthWaiver')) {
+      rows.push(label(GHI_BENEFIT_LABELS.nineMonthWaiver, yesNo(maternity.nineMonthWaiver)));
+    }
+  }
+  if (!removed.has('preExistingDiseases')) {
+    rows.push(
+      label(
+        'Pre-existing diseases',
+        `${yesNo(requirements.preExistingDiseases.covered)}${requirements.preExistingDiseases.note ? ` (${requirements.preExistingDiseases.note})` : ''}`,
+      ),
+    );
+  }
+  for (const waiver of GHI_WAIVERS) {
+    if (!removed.has(waiver)) {
+      rows.push(label(GHI_WAIVER_LABELS[waiver], yesNo(requirements.waivers[waiver])));
+    }
+  }
+  for (const benefit of requirements.customBenefits ?? []) {
+    rows.push(
+      label(benefit.name, `${yesNo(benefit.answer)}${benefit.note ? ` (${benefit.note})` : ''}`),
+    );
+  }
+  return rows;
+}
+
 /** The Data Sheet's requirements as label rows (G2). */
 export function requirementRows(record: GhiCaseRecord): SheetRow[] {
   const requirements = record.requirements;
-  const maternity = requirements.maternity;
   const company = requirements.company;
   const ageLimits = GHI_AGE_GROUPS.map((group) => {
     const limit = requirements.ageLimits[group];
@@ -125,21 +186,7 @@ export function requirementRows(record: GhiCaseRecord): SheetRow[] {
       ? [label('Please quote for', ghiQuoteOptions(requirements).map(optionText).join('; '))]
       : []),
     label('Room rent', roomRentText(requirements)),
-    label(
-      'Maternity',
-      maternity.covered === null
-        ? 'Not stated'
-        : maternity.covered
-          ? `Covered. Normal delivery ${rupeesText(maternity.normalLimit)}; caesarean ${rupeesText(maternity.cesareanLimit)}; new-born from day 1: ${yesNo(maternity.newbornCovered)}; 9-month waiting period waived: ${yesNo(maternity.nineMonthWaiver)}`
-          : 'Not covered',
-    ),
-    label(
-      'Pre-existing diseases',
-      `${yesNo(requirements.preExistingDiseases.covered)}${requirements.preExistingDiseases.note ? ` (${requirements.preExistingDiseases.note})` : ''}`,
-    ),
-    ...GHI_WAIVERS.map((waiver) =>
-      label(GHI_WAIVER_LABELS[waiver], yesNo(requirements.waivers[waiver])),
-    ),
+    ...benefitRows(requirements),
     label(
       'Co-payment for parents',
       !gmcFamilyCover({ requirements, planAssignment: record.plan }).parentsCovered

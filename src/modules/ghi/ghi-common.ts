@@ -148,13 +148,17 @@ export function missingRequirements(doc: GhiCaseDoc): string[] {
   if (requirements.coverageType === null)
     missing.push('Coverage type (family floater or individual)');
   if (requirements.sumInsuredOptions.length === 0) missing.push('Sums insured on offer');
-  if (requirements.maternity.covered === null) missing.push('Maternity: covered or not');
-  if (requirements.maternity.covered) {
+  // A standard benefit removed from the case is not asked, so it is not needed.
+  const removed = new Set(requirements.removedBenefits ?? []);
+  if (!removed.has('maternity') && requirements.maternity.covered === null) {
+    missing.push('Maternity: covered or not');
+  }
+  if (!removed.has('maternity') && requirements.maternity.covered) {
     if (requirements.maternity.normalLimit === null)
       missing.push('Maternity limit: normal delivery');
     if (requirements.maternity.cesareanLimit === null) missing.push('Maternity limit: caesarean');
   }
-  if (requirements.preExistingDiseases.covered === null) {
+  if (!removed.has('preExistingDiseases') && requirements.preExistingDiseases.covered === null) {
     missing.push('Pre-existing diseases: covered or not');
   }
   if (requirements.roomRent.kind === null) missing.push('Room rent');
@@ -163,7 +167,9 @@ export function missingRequirements(doc: GhiCaseDoc): string[] {
     if (requirements.roomRent.icu === null) missing.push('Room rent: ICU limit');
   }
   for (const waiver of GHI_WAIVERS) {
-    if (requirements.waivers[waiver] === null) missing.push(GHI_WAIVER_LABELS[waiver]);
+    if (!removed.has(waiver) && requirements.waivers[waiver] === null) {
+      missing.push(GHI_WAIVER_LABELS[waiver]);
+    }
   }
   if (gmcFamilyCover(doc).parentsCovered && requirements.parentsCoPayPercent === null) {
     missing.push('Co-payment for parents');
@@ -188,8 +194,16 @@ export function missingCensus(summary: GhiCensusSummary): string[] {
 export function requirementsOut(requirements: GhiRequirementsInput): GhiRequirements {
   return {
     ...requirements,
-    // Cases saved before add-on covers were asked have none.
+    // Cases saved before add-on covers existed have none.
     addons: requirements.addons ?? [],
+    // GMC only (GPA and GTLI share this mapping but have no such fields): cases saved before
+    // removed and own benefits existed have none.
+    ...('waivers' in requirements
+      ? {
+          removedBenefits: requirements.removedBenefits ?? [],
+          customBenefits: requirements.customBenefits ?? [],
+        }
+      : {}),
     claims: requirements.claims.map((claim) => {
       const premium = claim.premium === null ? null : new Decimal(claim.premium);
       const claimed =

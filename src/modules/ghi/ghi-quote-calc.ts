@@ -1,4 +1,5 @@
 import {
+  type GhiBenefit,
   GHI_COVERAGE_TYPE_LABELS,
   GHI_WAIVERS,
   GHI_WAIVER_LABELS,
@@ -117,8 +118,22 @@ export function compareTerms(
   parentsCovered: boolean = requested.familyDefinition.parents !== 'NONE',
 ): ComparedRow[] {
   const rows: ComparedRow[] = [];
-  const add = (key: string, label: string, asked: string, given: string, kind: GhiComparison) =>
+  // A standard benefit removed from the case is not asked, so it is not compared either.
+  const removed = new Set(requested.removedBenefits ?? []);
+  const benefitOf = (key: string): GhiBenefit | null => {
+    if (key.startsWith('maternity.')) {
+      const field = key.slice('maternity.'.length);
+      return field === 'newbornCovered' || field === 'nineMonthWaiver' ? field : 'maternity';
+    }
+    if (key === 'preExistingDiseases') return 'preExistingDiseases';
+    if (key.startsWith('waivers.')) return key.slice('waivers.'.length) as GhiBenefit;
+    return null;
+  };
+  const add = (key: string, label: string, asked: string, given: string, kind: GhiComparison) => {
+    const benefit = benefitOf(key);
+    if (benefit !== null && removed.has(benefit)) return;
     rows.push({ key, label, requested: asked, offered: given, kind });
+  };
 
   add(
     'coverageType',
