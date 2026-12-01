@@ -867,7 +867,7 @@ describe('RFQ (G5)', () => {
     // The RFQ asks for the rates for adding or deleting lives: an empty chart in the case's age
     // bands and sums insured.
     const rates = preview.sheets.find((item: { name: string }) => item.name === 'Rates for lives');
-    const header = rates.rows.find((row: string[]) => row[0] === 'Sum insured / Age band');
+    const header = rates.rows.find((row: string[]) => row[0] === 'Sum insured (₹)');
     expect(header.length).toBeGreaterThan(1);
     expect(
       rates.rows

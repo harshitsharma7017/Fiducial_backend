@@ -436,26 +436,60 @@ export function membersSheet(
   };
 }
 
+/**
+ * Age bands per block of the rates chart: a portrait page fits the sum insured column and six
+ * rate columns at a readable width, so a wider chart is printed as blocks of bands, each with the
+ * sums insured again (9 bands: 5 then 4).
+ */
+const LIFE_RATE_BANDS_PER_BLOCK = 6;
+
+function bandBlocks(count: number): Array<[number, number]> {
+  const blocks = Math.max(1, Math.ceil(count / LIFE_RATE_BANDS_PER_BLOCK));
+  const size = Math.ceil(count / blocks);
+  return Array.from({ length: blocks }, (_, index) => [
+    index * size,
+    Math.min(count, (index + 1) * size),
+  ]);
+}
+
+/** The rate columns of the widest block. */
+const blockWidth = (count: number) => {
+  const [from, to] = bandBlocks(count)[0]!;
+  return to - from;
+};
+
 /** The chart of rates for adding or deleting lives: sums insured down, age bands across. */
 function lifeRatesTable(rates: {
   ageBands: readonly string[];
   rows: ReadonlyArray<{ sumInsured: string; rates: ReadonlyArray<string | null> }>;
 }): SheetRow[] {
-  return [
-    { cells: ['Sum insured / Age band', ...rates.ageBands], style: 'header' },
+  const blocks = bandBlocks(rates.ageBands.length);
+  const width = blockWidth(rates.ageBands.length);
+  // A shorter block is padded with empty cells, so its columns line up with the first block's.
+  const pad = (count: number) => Array.from({ length: width - count }, () => '');
+  return blocks.flatMap(([from, to]) => [
+    {
+      cells: ['Sum insured (₹)', ...rates.ageBands.slice(from, to), ...pad(to - from)],
+      style: 'header' as const,
+    },
     ...rates.rows.map((row) => ({
       cells: [
         money(row.sumInsured),
-        ...rates.ageBands.map((_, index) => {
-          const rate = row.rates[index] ?? null;
+        ...rates.ageBands.slice(from, to).map((_, offset) => {
+          const rate = row.rates[from + offset] ?? null;
           return rate === null ? '' : money(rate, rate.includes('.'));
         }),
+        ...pad(to - from),
       ],
     })),
-  ];
+  ]);
 }
 
-const lifeRatesWidths = (bands: number) => [22, ...Array.from({ length: bands }, () => 14)];
+/** The sheet's widths: the sum insured column, then as many rate columns as the widest block. */
+const lifeRatesWidths = (bands: number) => [
+  16,
+  ...Array.from({ length: blockWidth(bands) }, () => 14),
+];
 
 /**
  * The RFQ's request for the rates for adding or deleting lives: an empty chart in the case's age
