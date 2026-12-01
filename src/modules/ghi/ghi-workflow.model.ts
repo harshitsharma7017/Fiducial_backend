@@ -9,6 +9,7 @@ import {
   type GhiPaymentMode,
   type GhiPaymentStatus,
   type GhiQcrStatus,
+  type GhiLifeRates,
   type GhiQuoteTermsInput,
   type GhiRfqStatus,
   type MailResult,
@@ -129,6 +130,11 @@ export interface GhiQuoteDoc {
    */
   optionPremiums?: Array<{ basePremium: string; gst: string; totalPremium: string } | null>;
   terms: GhiQuoteTermsInput;
+  /**
+   * GMC: the insurer's rates for adding or deleting lives (validated by GhiLifeRatesSchema before
+   * every write); null: not given. Missing on quotes saved before.
+   */
+  lifeRates?: GhiLifeRates | null;
   /** GPA/GTLI: the rate as the insurer stated it; used in no calculation (Requirement 7.1). */
   statedRate?: string | null;
   otherTerms: string | null;
@@ -157,6 +163,7 @@ const ghiQuoteSchema = new Schema<GhiQuoteDoc>(
     // Validated by GhiQuoteTermsInputSchema before every write.
     terms: { type: Schema.Types.Mixed, required: true },
     statedRate: { type: String, default: undefined },
+    lifeRates: { type: Schema.Types.Mixed, default: undefined },
     otherTerms: text,
     validUntil: text,
     attachmentIds: [{ type: Schema.Types.ObjectId, ref: 'GhiFile' }],

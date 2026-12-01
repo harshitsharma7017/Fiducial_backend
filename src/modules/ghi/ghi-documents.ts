@@ -3,6 +3,7 @@ import {
   GHI_AGE_GROUPS,
   GHI_AGE_GROUP_LABELS,
   GHI_CASE_TYPE_LABELS,
+  GHI_LIFE_RATES_TITLE,
   GHI_COVERAGE_TYPE_LABELS,
   GHI_GENDER_LABELS,
   GHI_PARENT_COVER_LABELS,
@@ -435,6 +436,89 @@ export function membersSheet(
   };
 }
 
+/** The chart of rates for adding or deleting lives: sums insured down, age bands across. */
+function lifeRatesTable(rates: {
+  ageBands: readonly string[];
+  rows: ReadonlyArray<{ sumInsured: string; rates: ReadonlyArray<string | null> }>;
+}): SheetRow[] {
+  return [
+    { cells: ['Sum insured / Age band', ...rates.ageBands], style: 'header' },
+    ...rates.rows.map((row) => ({
+      cells: [
+        money(row.sumInsured),
+        ...rates.ageBands.map((_, index) => {
+          const rate = row.rates[index] ?? null;
+          return rate === null ? '' : money(rate, rate.includes('.'));
+        }),
+      ],
+    })),
+  ];
+}
+
+const lifeRatesWidths = (bands: number) => [22, ...Array.from({ length: bands }, () => 14)];
+
+/**
+ * The RFQ's request for the rates for adding or deleting lives: an empty chart in the case's age
+ * bands and sums insured, for each insurer to fill in.
+ */
+export function lifeRatesRequestSheet(
+  record: GhiCaseRecord,
+  summary: GhiCensusSummary,
+): SheetModel {
+  const ageBands = summary.byAgeBand.map((band) => band.label);
+  const sums = [
+    ...new Set([
+      ...record.requirements.sumInsuredOptions,
+      ...(record.requirements.quoteOptions ?? []).map((option) => option.sumInsured),
+    ]),
+  ].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0));
+  return {
+    name: 'Rates for lives',
+    widths: lifeRatesWidths(ageBands.length),
+    rows: [
+      { cells: [GHI_LIFE_RATES_TITLE.toUpperCase()], style: 'title' },
+      {
+        cells: [
+          'Please quote the annual premium per life, before GST, for lives added or deleted during the policy year, by sum insured and age band (years). Your own age bands and sums insured may be used.',
+        ],
+        style: 'note',
+      },
+      ...lifeRatesTable({
+        ageBands,
+        rows: sums.map((sumInsured) => ({ sumInsured, rates: ageBands.map(() => null) })),
+      }),
+    ],
+  };
+}
+
+/** The QCR's rates for adding or deleting lives: each insurer's chart as it gave it. */
+export function lifeRatesQcrSheet(qcr: GhiQcr): SheetModel | null {
+  const given = qcr.columns.filter((column) => column.lifeRates !== null);
+  if (given.length === 0) return null;
+  const widest = Math.max(...given.map((column) => column.lifeRates!.ageBands.length));
+  return {
+    name: 'Rates for lives',
+    widths: lifeRatesWidths(widest),
+    rows: [
+      { cells: [GHI_LIFE_RATES_TITLE.toUpperCase()], style: 'title' },
+      ...qcr.columns.flatMap((column) => [
+        {
+          cells: [`${column.insurerName} (quote v${column.quoteVersion})`],
+          style: 'section' as const,
+        },
+        ...(column.lifeRates
+          ? [
+              ...lifeRatesTable(column.lifeRates),
+              ...(column.lifeRates.note
+                ? [{ cells: [column.lifeRates.note], style: 'note' as const }]
+                : []),
+            ]
+          : [{ cells: ['Not given'], style: 'note' as const }]),
+      ]),
+    ],
+  };
+}
+
 export function rfqDocument(
   record: GhiCaseRecord,
   summary: GhiCensusSummary,
@@ -463,6 +547,7 @@ export function rfqDocument(
         ],
       },
       summarySheet(summary),
+      lifeRatesRequestSheet(record, summary),
       claimsSheet(record),
       membersSheet(members),
     ],
@@ -617,6 +702,7 @@ export function qcrDocument(
         ],
       },
       summarySheet(summary),
+      ...[lifeRatesQcrSheet(qcr)].filter((sheet) => sheet !== null),
     ],
   };
 }

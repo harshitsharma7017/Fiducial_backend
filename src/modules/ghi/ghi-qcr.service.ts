@@ -127,6 +127,7 @@ async function qcrView(
         ...item,
         lowest: lowestOption[option]?.has(index) ?? false,
       })),
+      lifeRates: quote.lifeRates ?? null,
     })),
     options: ghiQuoteOptions(caseDoc.requirements),
     recommendedOption: qcr.recommendedOption ?? 1,

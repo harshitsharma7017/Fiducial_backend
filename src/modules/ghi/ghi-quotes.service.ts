@@ -59,6 +59,7 @@ export function toQuote(
     // Final agreed terms hold one premium, for the option the client chose.
     options: doc.kind === 'QUOTE' ? quoteOptionPremiums(doc, caseDoc.requirements) : [],
     terms: doc.terms,
+    lifeRates: doc.lifeRates ?? null,
     otherTerms: doc.otherTerms,
     validUntil: doc.validUntil,
     attachments: doc.attachmentIds.map((fileId) => ({
@@ -218,6 +219,7 @@ function quoteFields(doc: GhiCaseDoc, input: UpdateGhiQuoteRequest, actorId: Typ
       value === null ? null : premiumOf(value, gstRatePercent),
     ),
     terms: input.terms,
+    lifeRates: input.lifeRates,
     otherTerms: input.otherTerms,
     validUntil: input.validUntil,
     attachmentIds: input.attachmentIds.map((fileId) => new Types.ObjectId(fileId)),
