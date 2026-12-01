@@ -248,6 +248,58 @@ export function emptyGhiQuoteTerms(): GhiQuoteTermsInput {
 
 export const MAX_GHI_QUOTE_FILES = 10;
 
+/**
+ * The insurer's rates for adding or deleting lives during the policy year: the annual premium per
+ * life, before GST, by sum insured (rows) and age band (columns), in the insurer's own age bands
+ * and sums insured. Asked for on the RFQ; printed on the QCR.
+ */
+export const MAX_GHI_LIFE_RATE_BANDS = 15;
+export const MAX_GHI_LIFE_RATE_ROWS = 40;
+export const GHI_LIFE_RATES_TITLE = 'Rate for addition/deletion of lives';
+export const GhiLifeRatesSchema = z
+  .strictObject({
+    /** The insurer's age bands, as it words them (for example "3 months - 18 yrs"). */
+    ageBands: z
+      .array(z.string().trim().min(1, 'Name the age band').max(60, 'This is too long'))
+      .min(1, 'Add an age band')
+      .max(MAX_GHI_LIFE_RATE_BANDS, `Add at most ${MAX_GHI_LIFE_RATE_BANDS} age bands`),
+    rows: z
+      .array(
+        z.strictObject({
+          sumInsured: GhiRupeesSchema.refine(
+            (value) => BigInt(value) > 0n,
+            'Enter an amount above 0',
+          ),
+          /** One rate per age band; blank: not quoted for that band. */
+          rates: z.array(blankAsNull(GhiAmountSchema)),
+        }),
+      )
+      .min(1, 'Add a sum insured')
+      .max(MAX_GHI_LIFE_RATE_ROWS, `Add at most ${MAX_GHI_LIFE_RATE_ROWS} sums insured`),
+    /** For example "Above rates are exclusive of 18% GST". */
+    note: OptionalText(300),
+  })
+  .superRefine((rates, context) => {
+    const bands = rates.ageBands.map((band) => band.toLowerCase());
+    if (new Set(bands).size !== bands.length) {
+      context.addIssue({ code: 'custom', path: ['ageBands'], message: 'Each age band once' });
+    }
+    const sums = rates.rows.map((row) => row.sumInsured);
+    if (new Set(sums).size !== sums.length) {
+      context.addIssue({ code: 'custom', path: ['rows'], message: 'Each sum insured once' });
+    }
+    rates.rows.forEach((row, index) => {
+      if (row.rates.length !== rates.ageBands.length) {
+        context.addIssue({
+          code: 'custom',
+          path: ['rows', index, 'rates'],
+          message: 'Give one rate per age band',
+        });
+      }
+    });
+  });
+export type GhiLifeRates = z.infer<typeof GhiLifeRatesSchema>;
+
 /** 1 to 4: Option 1 is the case's own sums insured, 2–4 those the Data Sheet adds. */
 const OptionNumberSchema = z
   .number()
@@ -267,6 +319,8 @@ const QuoteBodySchema = z.strictObject({
     .max(MAX_GHI_QUOTE_OPTIONS - 1)
     .default([]),
   terms: GhiQuoteTermsInputSchema,
+  /** The insurer's rates for adding or deleting lives; null: not given. */
+  lifeRates: GhiLifeRatesSchema.nullable().default(null),
   otherTerms: OptionalText(4000),
   validUntil: blankAsNull(z.iso.date({ error: 'Enter a date' })),
   /** Why the quote was revised; needed when the insurer already has a final quote. */
@@ -329,6 +383,8 @@ export const GhiQuoteSchema = z.object({
   /** Every option of the case with this quote's premium for it; Option 1 is the premium above. */
   options: z.array(GhiQuoteOptionPremiumSchema),
   terms: GhiQuoteTermsInputSchema,
+  /** The insurer's rates for adding or deleting lives; null: not given (or quoted before). */
+  lifeRates: GhiLifeRatesSchema.nullable(),
   otherTerms: z.string().nullable(),
   validUntil: z.iso.date().nullable(),
   attachments: z.array(z.object({ id: ObjectIdSchema, fileName: z.string() })),
@@ -445,6 +501,8 @@ export const GhiQcrSchema = z.object({
       missing: z.number().int(),
       /** The insurer's premium for each option; `lowest` among the insurers that quoted it. */
       options: z.array(GhiQuoteOptionPremiumSchema.extend({ lowest: z.boolean() })),
+      /** The insurer's rates for adding or deleting lives; null: not given. */
+      lifeRates: GhiLifeRatesSchema.nullable(),
     }),
   ),
   /** The options compared (Option 1, then those the Data Sheet adds). */

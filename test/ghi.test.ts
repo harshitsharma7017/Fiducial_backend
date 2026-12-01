@@ -64,6 +64,16 @@ const upload = (purpose: string, data = PDF, fileName = 'proof.pdf') =>
     .set('Content-Type', 'application/pdf')
     .send(data);
 
+/** An insurer's rates for adding or deleting lives, as typed or pasted (Indian grouping removed). */
+const lifeRates = {
+  ageBands: ['3 months - 18 yrs', '19 - 35 yrs', '36 - 45 yrs'],
+  rows: [
+    { sumInsured: '50000', rates: ['2930', '3657', ''] },
+    { sumInsured: '100000', rates: ['3187', '5197', '5727.50'] },
+  ],
+  note: 'Above rates are exclusive of 18% GST',
+};
+
 const requirements = (): GhiRequirementsInput => ({
   company: {
     natureOfBusiness: 'Software services',
@@ -849,10 +859,22 @@ describe('RFQ (G5)', () => {
     expect(preview.sheets.map((sheet: { name: string }) => sheet.name)).toEqual([
       'GHI Data Sheet',
       'Census Summary',
+      'Rates for lives',
       'Claims History',
       'Annexure - Members',
       'RFQ Selection Summary',
     ]);
+    // The RFQ asks for the rates for adding or deleting lives: an empty chart in the case's age
+    // bands and sums insured.
+    const rates = preview.sheets.find((item: { name: string }) => item.name === 'Rates for lives');
+    const header = rates.rows.find((row: string[]) => row[0] === 'Sum insured (₹)');
+    expect(header.length).toBeGreaterThan(1);
+    expect(
+      rates.rows
+        .at(-1)
+        .slice(1)
+        .every((cell: string) => cell === ''),
+    ).toBe(true);
 
     const xlsx = await binary(
       request(app).get(c('/rfq/document?format=xlsx')).set(bearer(manager)),
@@ -1114,6 +1136,8 @@ describe('quotes and QCR (G6)', () => {
           insurerId: insurers[index + 1],
           basePremium: premium,
           terms: offered,
+          // One insurer gives its rates for adding or deleting lives.
+          ...(index === 1 ? { lifeRates } : {}),
           otherTerms: null,
           validUntil: '',
           reason: null,
@@ -1173,6 +1197,45 @@ describe('quotes and QCR (G6)', () => {
     expect(first.deviations).toEqual([
       expect.objectContaining({ field: 'roomRent', kind: 'DEVIATION' }),
     ]);
+  });
+
+  it('keeps an insurer’s rates for adding or deleting lives, checked', async () => {
+    const quotes = (await request(app).get(c('/quotes')).set(bearer(readOnly)).expect(200)).body
+      .items;
+    const given = quotes.find(
+      (quote: { insurerId: string; lifeRates: unknown }) =>
+        quote.insurerId === insurers[2] && quote.lifeRates !== null,
+    );
+    expect(given.lifeRates).toEqual({
+      ...lifeRates,
+      rows: [
+        { sumInsured: '50000', rates: ['2930', '3657', null] },
+        { sumInsured: '100000', rates: ['3187', '5197', '5727.50'] },
+      ],
+    });
+    // One rate per age band, each band and sum insured once.
+    const bad = await request(app)
+      .post(c('/quotes'))
+      .set(bearer(exec))
+      .send({
+        insurerId: insurers[0],
+        basePremium: '100',
+        terms: terms(),
+        lifeRates: {
+          ageBands: ['0 - 18 yrs', '0 - 18 yrs'],
+          rows: [{ sumInsured: '50000', rates: ['1'] }],
+          note: null,
+        },
+        otherTerms: null,
+        validUntil: '',
+        reason: null,
+        attachmentIds: [],
+        finalize: false,
+      })
+      .expect(400);
+    expect(bad.body.details.map((issue: { path: string }) => issue.path)).toEqual(
+      expect.arrayContaining(['lifeRates.ageBands', 'lifeRates.rows.0.rates']),
+    );
   });
 
   it('compares up to five insurers side by side, marking the lowest total and every deviation', async () => {
@@ -1280,6 +1343,13 @@ describe('quotes and QCR (G6)', () => {
       /Bima Health Insurance, Mumbai \(quote v2\) — lowest — recommended/,
     );
     expect(texts).toContain('30% (deviation)');
+    // Each insurer's rates for adding or deleting lives, as it gave them.
+    const rates = (await readWorkbook(xlsx.body as Buffer)).getWorksheet('Rates for lives')!;
+    const rateTexts: string[] = [];
+    rates.eachRow((row) => row.eachCell((cell) => rateTexts.push(cell.text)));
+    expect(rateTexts).toContain('3 months - 18 yrs');
+    expect(rateTexts).toContain('Above rates are exclusive of 18% GST');
+    expect(rateTexts).toContain('Not given');
     const pdf = await binary(
       request(app)
         .get(c(`/qcrs/${qcrId}/document?format=pdf`))
