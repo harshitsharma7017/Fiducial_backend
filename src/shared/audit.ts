@@ -60,6 +60,9 @@ export const AUDIT_ACTIONS = {
   WC_RFQ_SENT: 'WC_RFQ_SENT',
   WC_PLACEMENT_SAVED: 'WC_PLACEMENT_SAVED',
   WC_DOCUMENT_DOWNLOADED: 'WC_DOCUMENT_DOWNLOADED',
+  QCR_IMPORT_READ: 'QCR_IMPORT_READ',
+  QCR_IMPORT_CREATED: 'QCR_IMPORT_CREATED',
+  QCR_IMPORT_DISCARDED: 'QCR_IMPORT_DISCARDED',
   ADDON_FAVOURITES_UPDATED: 'ADDON_FAVOURITES_UPDATED',
   QUOTE_RECORDED: 'QUOTE_RECORDED',
   QUOTE_ATTACHMENT_UPLOADED: 'QUOTE_ATTACHMENT_UPLOADED',
@@ -279,6 +282,8 @@ export const AUDIT_ENTITIES = {
   CHAT_GROUP: 'chat_group',
   /** A workmen compensation case. */
   WC_CASE: 'wc_case',
+  /** A QCR uploaded to create a renewal from (entity id: the import's id). */
+  QCR_IMPORT: 'qcr_import',
 } as const;
 export const AuditEntitySchema = z.enum(AUDIT_ENTITIES);
 export type AuditEntity = z.infer<typeof AuditEntitySchema>;
@@ -347,6 +352,9 @@ export const AUDIT_ACTION_KINDS: Record<AuditAction, AuditKind> = {
   WC_RFQ_SENT: 'SEND',
   WC_PLACEMENT_SAVED: 'EDIT',
   WC_DOCUMENT_DOWNLOADED: 'EXPORT',
+  QCR_IMPORT_READ: 'CREATE',
+  QCR_IMPORT_CREATED: 'CREATE',
+  QCR_IMPORT_DISCARDED: 'EDIT',
   ADDON_FAVOURITES_UPDATED: 'EDIT',
   QUOTE_RECORDED: 'CREATE',
   QUOTE_ATTACHMENT_UPLOADED: 'CREATE',
@@ -565,6 +573,9 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   WC_RFQ_SENT: 'Workmen compensation RFQ insurers recorded',
   WC_PLACEMENT_SAVED: 'Workmen compensation placement recorded',
   WC_DOCUMENT_DOWNLOADED: 'Workmen compensation document downloaded',
+  QCR_IMPORT_READ: 'QCR uploaded and read',
+  QCR_IMPORT_CREATED: 'Renewal created from a QCR',
+  QCR_IMPORT_DISCARDED: 'QCR import discarded',
   ADDON_FAVOURITES_UPDATED: 'Add-on favourites changed',
   QUOTE_RECORDED: 'Quote recorded',
   QUOTE_ATTACHMENT_UPLOADED: 'Quote attachment uploaded',
@@ -772,6 +783,7 @@ export const AUDIT_ENTITY_LABELS: Record<AuditEntity, string> = {
   renewal: 'Renewal analysis',
   chat_group: 'Chat group',
   wc_case: 'Workmen compensation case',
+  qcr_import: 'QCR import',
 };
 
 /** The actions of one kind, for filtering the log. */

@@ -12,6 +12,7 @@ import {
   wcStage,
   wcTotals,
   type CreateWcCaseRequest,
+  type WcExpiringPolicy,
   type WcCase,
   type WcCaseSummary,
   type WcDataSheetInput,
@@ -207,7 +208,11 @@ export async function listWcCases(): Promise<{ items: WcCaseSummary[] }> {
 export async function createWcCase(
   input: CreateWcCaseRequest,
   actor: Actor,
-  options: { defaultGstRatePercent: string },
+  options: {
+    defaultGstRatePercent: string;
+    /** A renewal's expiring policy when known (the QCR import); blank otherwise. */
+    expiring?: WcExpiringPolicy;
+  },
 ): Promise<WcCase> {
   const client = await ClientModel.findById(input.clientId, { natureOfBusiness: 1 }).lean();
   if (!client) {
@@ -244,7 +249,7 @@ export async function createWcCase(
           clauses: [...WC_DEFAULT_CLAUSES],
           conditions: [...WC_DEFAULT_CONDITIONS],
           expiringPolicy: continuesPolicy(input.type)
-            ? {
+            ? (options.expiring ?? {
                 policyYear: null,
                 policyNumber: null,
                 insurer: null,
@@ -254,7 +259,7 @@ export async function createWcCase(
                 coverageOption: null,
                 claimAmount: null,
                 changes: null,
-              }
+              })
             : null,
           rfqInsurers: [],
           quotes: [],

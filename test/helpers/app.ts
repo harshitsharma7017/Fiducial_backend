@@ -49,7 +49,7 @@ export function createTestApp(
   mailTransport?: MailTransport,
   quoteReader?: QuoteReader,
   cloudStore?: CloudStore,
-  chat: Pick<AppDependencies, 'chatHub' | 'chatPingMs' | 'existingOcrReader'> = {},
+  chat: Pick<AppDependencies, 'chatHub' | 'chatPingMs' | 'existingOcrReader' | 'qcrReader'> = {},
 ): Express {
   return createApp({
     config: { ...TEST_ENV, ...overrides },
