@@ -1,4 +1,5 @@
 import { AuditLogModel } from './modules/audit/audit.model.ts';
+import { QcrImportModel } from './modules/qcr-import/qcr-import.model.ts';
 import {
   ClaimEventModel,
   ClaimFileModel,
@@ -124,6 +125,8 @@ const MODELS = [
   RenewalReportModel,
   ClientPlanDefaultModel,
   EmployeeIdentityModel,
+  // QCR import: QCRs uploaded to create renewals from.
+  QcrImportModel,
   EbPolicySnapshotModel,
   EbPolicySnapshotMemberModel,
 ];

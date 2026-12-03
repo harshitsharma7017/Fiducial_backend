@@ -482,6 +482,13 @@ describe('API documentation', () => {
         'PATCH /api/v1/roles/{key}',
         'POST /api/v1/roles/{key}/activate',
         'POST /api/v1/roles/{key}/deactivate',
+        // QCR import: last year's QCR read and made this year's renewal.
+        'GET /api/v1/qcr-imports',
+        'POST /api/v1/qcr-imports',
+        'GET /api/v1/qcr-imports/{id}',
+        'GET /api/v1/qcr-imports/{id}/file',
+        'POST /api/v1/qcr-imports/{id}/create',
+        'POST /api/v1/qcr-imports/{id}/discard',
       ].sort(),
     );
     // The audit query's filters are documented as query parameters.

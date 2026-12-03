@@ -49,6 +49,8 @@ import { createChatRouter } from './modules/chat/chat.routes.ts';
 import { cloudStoreFromEnv, type CloudStore } from './modules/cloud-storage/cloud-store.ts';
 import { useFileStore } from './modules/files/file-store.ts';
 import { createQcrRouter } from './modules/qcr/qcr.routes.ts';
+import { createQcrImportRouter } from './modules/qcr-import/qcr-import.routes.ts';
+import { qcrReaderFromEnv, type QcrReader } from './modules/qcr-import/qcr-reader.ts';
 import { createWorklistsRouter } from './modules/worklists/worklists.routes.ts';
 import {
   existingReaderFromEnv,
@@ -77,6 +79,8 @@ export interface AppDependencies {
   quoteReader?: QuoteReader;
   /** Reads the existing sum insured from a policy file; tests pass a fake. */
   existingOcrReader?: ExistingOcrReader;
+  /** Reads an uploaded QCR for the QCR import; from OCR_PROVIDER when not given (tests pass a fake). */
+  qcrReader?: QcrReader;
   /** Where every file goes (S3); from CLOUD_STORAGE when not given (tests pass a memory store). */
   cloudStore?: CloudStore;
   /** The chat's live delivery; a new one when not given (tests pass theirs to watch it). */
@@ -93,6 +97,7 @@ export function createApp({
   mailTransport,
   quoteReader,
   existingOcrReader,
+  qcrReader,
   cloudStore,
   chatHub,
   chatPingMs,
@@ -225,6 +230,15 @@ export function createApp({
   api.use('/eb/gpa', createEbProductRouter('GPA', { ...jwt, mailTransport: transport }));
   api.use('/eb/gtli', createEbProductRouter('GTLI', { ...jwt, mailTransport: transport }));
   api.use('/eb', createEbRouter({ ...jwt, gstRatePercent: config.GST_RATE_PERCENT }));
+  // QCR import: last year's QCR read by OCR, checked, and made this year's renewal.
+  api.use(
+    '/qcr-imports',
+    createQcrImportRouter({
+      ...jwt,
+      gstRatePercent: config.GST_RATE_PERCENT,
+      qcrReader: qcrReader ?? qcrReaderFromEnv(config, logger),
+    }),
+  );
   // Workmen compensation cases (WC Format.xlsx: Data Sheet, RFQ and Quote).
   api.use('/wc', createWcRouter({ ...jwt, gstRatePercent: config.GST_RATE_PERCENT }));
   api.use('/family-plans', createFamilyPlansRouter(jwt));

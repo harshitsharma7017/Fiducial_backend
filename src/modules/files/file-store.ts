@@ -16,7 +16,8 @@ export type FileArea =
   | 'mail'
   | 'claims'
   | 'ghi'
-  | 'chat';
+  | 'chat'
+  | 'qcr-import';
 
 let current: CloudStore | null = null;
 
