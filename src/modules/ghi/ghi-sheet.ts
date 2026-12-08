@@ -25,7 +25,22 @@ export interface MoneyCell {
   paise: boolean;
 }
 export type SheetCell = string | number | null | MoneyCell;
-export type RowStyle = 'title' | 'section' | 'header' | 'label' | 'total' | 'highlight' | 'note';
+export type RowStyle =
+  | 'title'
+  | 'section'
+  | 'header'
+  | 'label'
+  | 'total'
+  | 'highlight'
+  | 'note'
+  /** The case reference in the sheet's top-right corner: right-aligned, unboxed. */
+  | 'reference';
+
+/** The case reference, printed in the sheet's top-right corner. */
+export const referenceRow = (reference: string): SheetRow => ({
+  cells: [`Reference: ${reference}`],
+  style: 'reference',
+});
 
 export interface SheetRow {
   cells: SheetCell[];
@@ -139,6 +154,10 @@ export function toWorkbook(model: DocumentModel): ExcelJS.Workbook {
         if (rowModel.cells.length === 1 && span > 1)
           sheet.mergeCells(row.number, 1, row.number, span);
         row.getCell(1).alignment = { horizontal: 'left', vertical: 'top', wrapText: true };
+      } else if (rowModel.style === 'reference') {
+        row.font = { bold: true };
+        if (span > 1) sheet.mergeCells(row.number, 1, row.number, span);
+        row.getCell(1).alignment = { horizontal: 'right', vertical: 'middle' };
       } else if (rowModel.style === 'header') {
         row.font = { bold: true, color: WHITE };
       } else if (rowModel.style === 'highlight') {
@@ -154,6 +173,12 @@ export function toWorkbook(model: DocumentModel): ExcelJS.Workbook {
     }
     // Every line boxed, then every written cell bold, as the Property and Fire documents.
     frameSheet(sheet, span);
+    // The reference in the corner stands outside the boxed table.
+    sheetModel.rows.forEach((rowModel, index) => {
+      if (rowModel.style !== 'reference') return;
+      const row = sheet.getRow(index + 1);
+      for (let column = 1; column <= span; column += 1) row.getCell(column).border = {};
+    });
     sheet.pageSetup.printArea = `A1:${sheet.getColumn(span).letter}${Math.max(1, sheet.rowCount)}`;
   }
   emboldenWorkbook(workbook);

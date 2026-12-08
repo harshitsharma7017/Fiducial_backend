@@ -36,6 +36,7 @@ import {
   UpdateGhiCaseRequestSchema,
   XLSX_CONTENT_TYPE,
   CompanyDetailsImportQuerySchema,
+  ClaimsImportSchema,
   CompanyDetailsImportSchema,
   MAX_COMPANY_DETAILS_BYTES,
 } from '../../shared/index.ts';
@@ -73,6 +74,7 @@ import {
   updateCase,
 } from './ghi-cases.service.ts';
 import { loadCase, type Actor } from './ghi-common.ts';
+import { claimsTemplate, importClaims } from './claims-excel.ts';
 import { companyDetailsTemplate, importCompanyDetails } from './company-details.ts';
 import { caseFile, listFiles, uploadFile } from './ghi-files.service.ts';
 import { assignPlan } from './eb-plan-assignment.service.ts';
@@ -376,6 +378,32 @@ export function createGhiRouter(options: { jwtSecret: string; gstRatePercent: st
     ),
   );
 
+  // Previous years' premium and claims from Excel: the template, filled with the case's years,
+  // and its import (the rows go to the Data Sheet form; nothing is saved here).
+  router.get(
+    '/cases/:id/claims/template',
+    view,
+    route({ params: GhiCaseParamsSchema }, async ({ params }, _req, res) => {
+      const file = await claimsTemplate(params.id);
+      res.setHeader('Cache-Control', 'no-store');
+      sendFile(res, { ...file, contentType: XLSX_CONTENT_TYPE });
+    }),
+  );
+  router.post(
+    '/cases/:id/claims/import',
+    edit,
+    express.raw({ type: () => true, limit: MAX_COMPANY_DETAILS_BYTES }),
+    route(
+      {
+        params: GhiCaseParamsSchema,
+        body: z.instanceof(Buffer, { error: 'Upload the workbook as the request body' }),
+      },
+      async ({ params, body }, _req, res) => {
+        res.json(await importClaims(params.id, body));
+      },
+    ),
+  );
+
   // Files kept on the case
   router.get(
     '/cases/:id/files',
@@ -633,6 +661,22 @@ for (const item of [
     summary: 'Download the company details workbook, filled with the case’s values',
     permission: 'gmc.view',
     file: true,
+  },
+  {
+    method: 'get',
+    path: `${base}/claims/template`,
+    summary: 'Download the previous years workbook, filled with the case’s premium and claims',
+    permission: 'gmc.view',
+    file: true,
+  },
+  {
+    method: 'post',
+    path: `${base}/claims/import`,
+    summary:
+      'Read the previous years’ premium and claims from the workbook (for the Data Sheet form)',
+    permission: 'gmc.edit',
+    response: ClaimsImportSchema,
+    upload: XLSX_CONTENT_TYPE,
   },
   {
     method: 'post',

@@ -26,7 +26,7 @@ import {
 // client's format lays them out: "DATA SHEET FOR PROPERTY INSURANCE" sheets (one per location)
 // and the Annexure. Every place found by its label, so a row moved or added is still read.
 
-const TITLE = 'DATA SHEET FOR PROPERTY INSURANCE';
+export const TITLE = 'DATA SHEET FOR PROPERTY INSURANCE';
 const MAX_TEXT = 300;
 
 /** Fire lines by the words their description starts with, as the client's sheet words them. */
@@ -48,7 +48,7 @@ const FIRE_LINE_WORDS: readonly [string, FireItemKey][] = [
 ];
 
 /** Section titles in column A, by the words they start with. */
-const SECTION_TITLES: readonly [string, OtherSection][] = [
+export const SECTION_TITLES: readonly [string, OtherSection][] = [
   ['fire loss of profit', 'FIRE_LOSS_OF_PROFIT'],
   ['machinery loss of profit', 'MACHINERY_LOSS_OF_PROFIT'],
   ['machinery loss of profits', 'MACHINERY_LOSS_OF_PROFIT'],
@@ -65,7 +65,7 @@ const SECTION_TITLES: readonly [string, OtherSection][] = [
 ];
 
 /** The Data Sheet's 14 risk features, folded into the RFQ's 9 risk details. */
-const RISK_FEATURES: readonly [string, RiskDetailKey, string | null][] = [
+export const RISK_FEATURES: readonly [string, RiskDetailKey, string | null][] = [
   ['fire fighting', 'fireFighting', null],
   ['age of building', 'buildingAge', null],
   ['type of construction', 'construction', null],
@@ -81,6 +81,8 @@ const RISK_FEATURES: readonly [string, RiskDetailKey, string | null][] = [
   ['percentage of plastic', 'stockComposition', 'Plastic & rubber in stock'],
   ['details of stock raw', 'stockComposition', 'Raw materials'],
   ['details of stock finished', 'stockComposition', 'Finished goods'],
+  // The downloaded Data Sheet (data-sheet-export) writes the whole stock composition as one row.
+  ['stock composition', 'stockComposition', null],
 ];
 
 const startsWithAny = <T>(text: string, table: readonly (readonly [string, T, ...unknown[]])[]) =>

@@ -198,14 +198,19 @@ describe('D-2: renewals', () => {
       ],
     });
     expect(renewal.body.existingPolicyLookup.status).toBe('FOUND');
-    // Last year's sections start the renewal: included, with last year's sum insured.
+    // Last year's sections start the renewal: included, with last year's sum insured as Existing
+    // and Proposed Option 1 left for the team to fill.
     const included = renewal.body.sections.filter((s: { included: boolean }) => s.included);
-    expect(included.map((s: { code: string; proposed1: string }) => [s.code, s.proposed1])).toEqual(
-      [
-        ['BURGLARY', '15000000'],
-        ['MONEY', '200000'],
-      ],
-    );
+    expect(
+      included.map((s: { code: string; existing: string; proposed1: string | null }) => [
+        s.code,
+        s.existing,
+        s.proposed1,
+      ]),
+    ).toEqual([
+      ['BURGLARY', '15000000', null],
+      ['MONEY', '200000', null],
+    ]);
     expect(renewal.body.activity[0].message).toContain('EGI/FIRE/2025/0042');
 
     // The RFQ shows the Existing column.
@@ -282,6 +287,71 @@ describe('D-2: renewals', () => {
     expect(workbook.getWorksheet('premium details')!.getRow(1).getCell(1).value).toBe(
       'RFQ FOR RENEWAL — PROPERTY INSURANCE',
     );
+
+    // Proposed Option 1 typed on the renewal replaces the locations' figure for its line; a line
+    // left blank keeps the locations' figure. The Existing column keeps last year's.
+    const typed = await request(app)
+      .put(`/api/v1/proposals/${renewal.body.id as string}/data-sheet`)
+      .set(bearer(manager))
+      .send({
+        dueDate: '2026-10-20',
+        policyStart: '2026-11-01',
+        policyEnd: '2027-10-31',
+        locations: [
+          {
+            locationId,
+            fire: [
+              { key: 'STOCKS', sqFt: null, ratePerSqFt: null, amount: '130000000' },
+              { key: 'FFF', sqFt: null, ratePerSqFt: null, amount: '5000000' },
+            ],
+            hypothecation: null,
+            openStock: null,
+            risk: Object.fromEntries(RISK_DETAIL_FIELDS.map((f) => [f.key, null])),
+          },
+        ],
+        fireOption1: [{ group: 'STOCKS', amount: '140000000' }],
+        fireOption2: [],
+        sections: [
+          { code: 'BURGLARY', included: true, proposed1: '16000000', proposed2: null },
+          { code: 'MONEY', included: true, proposed1: '200000', proposed2: null },
+        ],
+        claims: [],
+        notes: null,
+      })
+      .expect(200);
+    const line = (group: string) =>
+      typed.body.fire.groups.find((item: { group: string }) => item.group === group);
+    expect(line('STOCKS')).toMatchObject({
+      existing: '50000000',
+      proposed1: '140000000',
+      typedOption1: '140000000',
+    });
+    expect(line('FFF')).toMatchObject({ proposed1: '5000000', typedOption1: null });
+    expect(typed.body.fire).toMatchObject({ existing: '120000000', proposed1: '145000000' });
+    const again = await request(app)
+      .get(`/api/v1/proposals/${renewal.body.id as string}/rfq`)
+      .set(bearer(manager))
+      .buffer(true)
+      .parse((res, done) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => done(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(again.body as never);
+    const schedule = book
+      .getWorksheet('schedule')!
+      .getSheetValues()
+      .flatMap((row) => (Array.isArray(row) ? [row.slice(1, 6)] : []));
+    expect(
+      schedule
+        .find((row) => row[1] === 'All types of stock pertaining to insured business')
+        ?.slice(2, 4),
+    ).toEqual([50000000, 140000000]);
+    expect(
+      schedule.find((row) => row[1] === 'Total Sum Insured - Fire & Allied Perils')?.slice(2, 4),
+    ).toEqual([120000000, 145000000]);
   });
 
   it('is still created when the software has no policy, and fetches it again later', async () => {

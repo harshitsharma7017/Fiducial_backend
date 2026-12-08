@@ -9,7 +9,6 @@ import {
   GHI_PARENT_COVER_LABELS,
   CENSUS_GROUPS,
   CENSUS_GROUP_LABELS,
-  GHI_QCR_STATUS_LABELS,
   ghiQuoteOptions,
   GHI_RELATIONSHIPS,
   GHI_RELATIONSHIP_LABELS,
@@ -17,10 +16,14 @@ import {
   GHI_BENEFIT_LABELS,
   GHI_WAIVERS,
   GHI_WAIVER_LABELS,
+  benefitAnswerText,
+  benefitAsked,
   formatDate,
+  hasNoBuffer,
   formatIndianNumber,
   slotText,
   type GhiCaseRecord,
+  type GhiRelationship,
   type CensusGroup,
   type GhiCensusSummary,
   type GhiMember,
@@ -28,14 +31,19 @@ import {
   type GhiQuote,
   type GhiRequirements,
 } from '../../shared/index.ts';
-import { compareTerms } from './ghi-quote-calc.ts';
+import { compareTerms, corporateBufferAsked } from './ghi-quote-calc.ts';
 import { gmcFamilyCover } from './products/gmc.ts';
-import { money, type DocumentModel, type SheetModel, type SheetRow } from './ghi-sheet.ts';
+import {
+  money,
+  referenceRow,
+  type DocumentModel,
+  type SheetModel,
+  type SheetRow,
+} from './ghi-sheet.ts';
 
 // What the GHI RFQ (G5), QCR (G6) and placement slip (G7) say, as sheets. Every figure comes from
 // the saved Data Sheet, census and quotes; nothing is typed into the documents.
 
-const yesNo = (value: boolean | null) => (value === null ? 'Not stated' : value ? 'Yes' : 'No');
 const rupeesText = (value: string | null) =>
   value === null ? 'Not stated' : `₹${formatIndianNumber(value, 0)}`;
 const label = (name: string, value: string): SheetRow => ({ cells: [name, value], style: 'label' });
@@ -45,19 +53,99 @@ function periodText(record: GhiCaseRecord): string {
   return `${formatDate(record.policyStart)} to ${record.policyEnd ? formatDate(record.policyEnd) : '1 year'}`;
 }
 
+/**
+ * The family size as the market writes it: 1 (the employee) + the dependants covered, so 1+3 is
+ * employee, spouse and 2 children and 1+5 adds 2 parents.
+ */
+export function familySizeOfDataSheet(family: GhiRequirements['familyDefinition']): string {
+  const parents = family.parents === 'NONE' ? 0 : family.parents === 'BOTH' ? 4 : 2;
+  return `1+${(family.spouse ? 1 : 0) + family.maxChildren + parents}`;
+}
+
+/** A plan's family size: 1 + the most members its slots take besides the employee. */
+export function familySizeOfPlan(plan: { slots: ReadonlyArray<{ max: number }> }): string {
+  const members = plan.slots.reduce((total, slot) => total + slot.max, 0);
+  return `1+${Math.max(0, members - 1)}`;
+}
+
 function familyText(record: GhiCaseRecord): string {
   // With a plan, the family is the plan's (Requirement 16.4).
   if (record.plan) {
-    return `${record.plan.name} v${record.plan.versionNumber}: ${record.plan.slots.map((slot) => slotText(slot)).join('; ')}`;
+    return `${familySizeOfPlan(record.plan)}: ${record.plan.name} v${record.plan.versionNumber}: ${record.plan.slots.map((slot) => slotText(slot)).join('; ')}`;
   }
   const family = record.requirements.familyDefinition;
-  const parts = ['Employee'];
+  const parts = [`${familySizeOfDataSheet(family)}: Employee`];
   if (family.spouse) parts.push('spouse');
   if (family.maxChildren > 0) {
     parts.push(`up to ${family.maxChildren} ${family.maxChildren === 1 ? 'child' : 'children'}`);
   }
   if (family.parents !== 'NONE') parts.push(GHI_PARENT_COVER_LABELS[family.parents].toLowerCase());
   return parts.join(', ');
+}
+
+/** Who the cover takes, in the QCR's family definition: Self, Spouse, Dependent. */
+export interface FamilyCover {
+  spouse: boolean | null;
+  /** The most children covered; 0: none. Null: not stated. */
+  children: number | null;
+  /** The parents covered, in words; null: none. */
+  parents: string | null;
+}
+
+/** The family a plan's slots take. */
+export function familyOfPlan(plan: {
+  slots: ReadonlyArray<{
+    relationships: ReadonlyArray<{ relationship: GhiRelationship; max: number }>;
+  }>;
+}): FamilyCover {
+  const items = plan.slots.flatMap((slot) => slot.relationships);
+  const has = (relationship: GhiRelationship) =>
+    items.some((item) => item.relationship === relationship);
+  const children = items
+    .filter((item) => item.relationship === 'CHILD')
+    .reduce((most, item) => Math.max(most, item.max), 0);
+  const parents = (['FATHER', 'MOTHER', 'FATHER_IN_LAW', 'MOTHER_IN_LAW'] as const)
+    .filter(has)
+    .map((relationship) => GHI_RELATIONSHIP_LABELS[relationship]);
+  return {
+    spouse: has('SPOUSE'),
+    children,
+    parents: parents.length > 0 ? parents.join(', ') : null,
+  };
+}
+
+/** The family a GMC Data Sheet takes, when the case has no plan. */
+export function familyOfDataSheet(family: GhiRequirements['familyDefinition']): FamilyCover {
+  return {
+    spouse: family.spouse,
+    children: family.maxChildren,
+    parents: family.parents === 'NONE' ? null : GHI_PARENT_COVER_LABELS[family.parents],
+  };
+}
+
+/** The QCR's family definition: Self, Spouse and Dependent (children and parents). */
+export function familyDefinitionRows(cover: FamilyCover | null): SheetRow[] {
+  const covered = (value: boolean | null) =>
+    value === null ? 'Not stated' : value ? 'Covered' : 'Not covered';
+  const dependants = cover
+    ? [
+        ...(cover.children ? [`Children (up to ${cover.children})`] : []),
+        ...(cover.parents ? [cover.parents] : []),
+      ]
+    : [];
+  return [
+    { cells: ['Family definition'], style: 'section' },
+    label('Self', 'Covered'),
+    label('Spouse', covered(cover ? cover.spouse : null)),
+    label(
+      'Dependent',
+      !cover || cover.children === null
+        ? 'Not stated'
+        : dependants.length > 0
+          ? dependants.join('; ')
+          : 'Not covered',
+    ),
+  ];
 }
 
 function roomRentText(requirements: GhiRequirements): string {
@@ -71,7 +159,6 @@ function roomRentText(requirements: GhiRequirements): string {
 
 function insuredRows(record: GhiCaseRecord): SheetRow[] {
   return [
-    label('Reference', record.reference),
     label('Insured name', record.client.name),
     label('Address', record.client.address),
     label('GSTIN', record.client.gstin ?? 'Not registered'),
@@ -103,10 +190,10 @@ function benefitRows(requirements: GhiCaseRecord['requirements']): SheetRow[] {
   const maternityParts = [
     ...(removed.has('newbornCovered')
       ? []
-      : [`new-born from day 1: ${yesNo(maternity.newbornCovered)}`]),
+      : [`new-born from day 1: ${benefitAnswerText(maternity.newbornCovered)}`]),
     ...(removed.has('nineMonthWaiver')
       ? []
-      : [`9-month waiting period waived: ${yesNo(maternity.nineMonthWaiver)}`]),
+      : [`9-month waiting period waived: ${benefitAnswerText(maternity.nineMonthWaiver)}`]),
   ];
   const rows: SheetRow[] = [];
   if (!removed.has('maternity')) {
@@ -114,10 +201,10 @@ function benefitRows(requirements: GhiCaseRecord['requirements']): SheetRow[] {
       label(
         'Maternity',
         maternity.covered === null
-          ? 'Not stated'
-          : maternity.covered
+          ? 'Not opted'
+          : benefitAsked(maternity.covered)
             ? [
-                `Covered. Normal delivery ${rupeesText(maternity.normalLimit)}`,
+                `${maternity.covered === 'WAIVED_OFF' ? 'Waived off' : 'Covered'}. Normal delivery ${rupeesText(maternity.normalLimit)}`,
                 `caesarean ${rupeesText(maternity.cesareanLimit)}`,
                 ...maternityParts,
               ].join('; ')
@@ -127,28 +214,35 @@ function benefitRows(requirements: GhiCaseRecord['requirements']): SheetRow[] {
   } else {
     // Maternity itself removed: the new-born and 9-month answers kept stand on their own.
     if (!removed.has('newbornCovered')) {
-      rows.push(label(GHI_BENEFIT_LABELS.newbornCovered, yesNo(maternity.newbornCovered)));
+      rows.push(
+        label(GHI_BENEFIT_LABELS.newbornCovered, benefitAnswerText(maternity.newbornCovered)),
+      );
     }
     if (!removed.has('nineMonthWaiver')) {
-      rows.push(label(GHI_BENEFIT_LABELS.nineMonthWaiver, yesNo(maternity.nineMonthWaiver)));
+      rows.push(
+        label(GHI_BENEFIT_LABELS.nineMonthWaiver, benefitAnswerText(maternity.nineMonthWaiver)),
+      );
     }
   }
   if (!removed.has('preExistingDiseases')) {
     rows.push(
       label(
         'Pre-existing diseases',
-        `${yesNo(requirements.preExistingDiseases.covered)}${requirements.preExistingDiseases.note ? ` (${requirements.preExistingDiseases.note})` : ''}`,
+        `${benefitAnswerText(requirements.preExistingDiseases.covered)}${requirements.preExistingDiseases.note ? ` (${requirements.preExistingDiseases.note})` : ''}`,
       ),
     );
   }
   for (const waiver of GHI_WAIVERS) {
     if (!removed.has(waiver)) {
-      rows.push(label(GHI_WAIVER_LABELS[waiver], yesNo(requirements.waivers[waiver])));
+      rows.push(label(GHI_WAIVER_LABELS[waiver], benefitAnswerText(requirements.waivers[waiver])));
     }
   }
   for (const benefit of requirements.customBenefits ?? []) {
     rows.push(
-      label(benefit.name, `${yesNo(benefit.answer)}${benefit.note ? ` (${benefit.note})` : ''}`),
+      label(
+        benefit.name,
+        `${benefitAnswerText(benefit.answer)}${benefit.note ? ` (${benefit.note})` : ''}`,
+      ),
     );
   }
   return rows;
@@ -188,18 +282,21 @@ export function requirementRows(record: GhiCaseRecord): SheetRow[] {
       : []),
     label('Room rent', roomRentText(requirements)),
     ...benefitRows(requirements),
-    label(
-      'Co-payment for parents',
-      !gmcFamilyCover({ requirements, planAssignment: record.plan }).parentsCovered
-        ? 'Parents not covered'
-        : requirements.parentsCoPayPercent === null
-          ? 'Not stated'
-          : `${requirements.parentsCoPayPercent}%`,
-    ),
+    // No co-payment row when the cover does not take parents.
+    ...(gmcFamilyCover({ requirements, planAssignment: record.plan }).parentsCovered
+      ? [
+          label(
+            'Co-payment for parents',
+            requirements.parentsCoPayPercent === null
+              ? 'Not stated'
+              : `${requirements.parentsCoPayPercent}%`,
+          ),
+        ]
+      : []),
     label(
       'Corporate buffer',
-      requirements.corporateBuffer.amount === null
-        ? 'Not stated'
+      hasNoBuffer(requirements.corporateBuffer.amount)
+        ? corporateBufferAsked(requirements.corporateBuffer)
         : `${rupeesText(requirements.corporateBuffer.amount)}${requirements.corporateBuffer.perFamilyLimit ? `, up to ${rupeesText(requirements.corporateBuffer.perFamilyLimit)} per family` : ''}${requirements.corporateBuffer.note ? ` (${requirements.corporateBuffer.note})` : ''}`,
     ),
     label('Age limits (completed years)', ageLimits),
@@ -225,7 +322,11 @@ export function requirementRows(record: GhiCaseRecord): SheetRow[] {
 }
 
 /** The census summary (G4) as a sheet. */
-export function summarySheet(summary: GhiCensusSummary): SheetModel {
+export function summarySheet(
+  summary: GhiCensusSummary,
+  /** The case reference in the corner, when the summary is a document's first page (the RFQ). */
+  reference?: string,
+): SheetModel {
   // The sheet is only as wide as its widest table: the age-by-relationship breakup when there is
   // one, otherwise the three-column sum insured and family tables.
   const columns = (summary.byAgeBandAndGroup ?? []).length > 0 ? SUMMARY_WIDTHS.length : 3;
@@ -235,6 +336,7 @@ export function summarySheet(summary: GhiCensusSummary): SheetModel {
     name: 'Census Summary',
     widths: SUMMARY_WIDTHS.slice(0, columns),
     rows: [
+      ...(reference ? [referenceRow(reference)] : []),
       { cells: fullWidth('CENSUS SUMMARY'), style: 'title' },
       label('Employees', String(summary.employees)),
       label('Total insured lives', String(summary.lives)),
@@ -245,6 +347,11 @@ export function summarySheet(summary: GhiCensusSummary): SheetModel {
       { cells: ['Total sum insured', money(summary.totalSumInsured)], style: 'label' },
       label('Average age', summary.averageAge ?? '—'),
       label('Ages worked out on', formatDate(summary.ageReferenceDate)),
+      // Lives by age band first, then the list by relationship (employee, spouse, …).
+      { cells: ['Lives by age'], style: 'section' },
+      { cells: fullWidth('Age band (years)', 'Lives'), style: 'header' },
+      ...summary.byAgeBand.map((band) => ({ cells: fullWidth(band.label, band.lives) })),
+      { cells: fullWidth('Total', summary.lives), style: 'total' },
       { cells: ['Lives by relationship'], style: 'section' },
       { cells: fullWidth('Relationship', 'Lives'), style: 'header' },
       ...GHI_RELATIONSHIPS.map((relationship) => ({
@@ -253,10 +360,6 @@ export function summarySheet(summary: GhiCensusSummary): SheetModel {
           summary.byRelationship[relationship] ?? 0,
         ),
       })),
-      { cells: ['Lives by age'], style: 'section' },
-      { cells: fullWidth('Age band (years)', 'Lives'), style: 'header' },
-      ...summary.byAgeBand.map((band) => ({ cells: fullWidth(band.label, band.lives) })),
-      { cells: fullWidth('Total', summary.lives), style: 'total' },
       { cells: ['Sum insured distribution'], style: 'section' },
       { cells: fullWidth('Sum insured', 'Families', 'Lives'), style: 'header' },
       ...summary.bySumInsured.map((item) => ({
@@ -537,7 +640,7 @@ export function lifeRatesQcrSheet(qcr: GhiQcr): SheetModel | null {
       { cells: [GHI_LIFE_RATES_TITLE.toUpperCase()], style: 'title' },
       ...qcr.columns.flatMap((column) => [
         {
-          cells: [`${column.insurerName} (quote v${column.quoteVersion})`],
+          cells: [column.insurerName],
           style: 'section' as const,
         },
         ...(column.lifeRates
@@ -563,10 +666,13 @@ export function rfqDocument(
     title: `GHI RFQ ${record.reference} v${version} — ${record.client.name}`,
     fileBase: `GHI-RFQ-${record.reference}-v${version}`,
     sheets: [
+      // The census summary is the RFQ's first page, then the Data Sheet.
+      summarySheet(summary, record.reference),
       {
         name: 'GHI Data Sheet',
         widths: [34, 70],
         rows: [
+          referenceRow(record.reference),
           { cells: ['REQUEST FOR QUOTATION — GROUP HEALTH INSURANCE', null], style: 'title' },
           label('RFQ version', `v${version}`),
           label('Quotes needed by', formatDate(record.dueDate)),
@@ -574,13 +680,12 @@ export function rfqDocument(
           ...requirementRows(record),
           {
             cells: [
-              'The census summary, the previous three years’ claims and the full list of employees and family members follow as annexures.',
+              'The census summary comes first; the previous three years’ claims and the full list of employees and family members follow as annexures.',
             ],
             style: 'note',
           },
         ],
       },
-      summarySheet(summary),
       lifeRatesRequestSheet(record, summary),
       claimsSheet(record),
       membersSheet(members),
@@ -651,7 +756,6 @@ export function qcrDocument(
 ): DocumentModel {
   const span = 2 + qcr.columns.length;
   const blank = () => Array.from({ length: span - 1 }, () => null);
-  const decision = qcr.decision;
   /** The insurers' column heads, over the terms and again over the premium. */
   const header: SheetRow = {
     cells: [
@@ -659,7 +763,7 @@ export function qcrDocument(
       'As asked in the RFQ',
       ...qcr.columns.map(
         (column) =>
-          `${column.insurerName} (quote v${column.quoteVersion})${column.lowest ? ' — lowest' : ''}${column.recommended ? ' — recommended' : ''}`,
+          `${column.insurerName}${column.lowest ? ' — lowest' : ''}${column.recommended ? ' — recommended' : ''}`,
       ),
     ],
     style: 'header',
@@ -672,19 +776,21 @@ export function qcrDocument(
         name: 'QCR',
         widths: [34, 26, ...qcr.columns.map(() => 26)],
         rows: [
+          referenceRow(record.reference),
           {
             cells: ['QUOTE COMPARISON REPORT — GROUP HEALTH INSURANCE', ...blank()],
             style: 'title',
           },
           label('Insured name', record.client.name),
-          label(
-            'Reference',
-            `${record.reference} (QCR v${qcr.version}, ${GHI_QCR_STATUS_LABELS[qcr.status]})`,
-          ),
           label('Policy period', periodText(record)),
           label(
             'Census',
             `${summary.employees} employees, ${summary.lives} lives, total sum insured ${rupeesText(summary.totalSumInsured)}`,
+          ),
+          ...familyDefinitionRows(
+            record.plan
+              ? familyOfPlan(record.plan)
+              : familyOfDataSheet(record.requirements.familyDefinition),
           ),
           ...(record.requirements.addons.length > 0
             ? [label('Add-on covers', record.requirements.addons.join('; '))]
@@ -695,25 +801,10 @@ export function qcrDocument(
             cells: [
               row.label,
               row.requested,
-              ...row.values.map((value) =>
-                value.kind === 'DEVIATION'
-                  ? `${value.text} (deviation)`
-                  : value.kind === 'MISSING'
-                    ? `${value.text} (missing)`
-                    : value.kind === 'BETTER'
-                      ? `${value.text} (better)`
-                      : value.text,
-              ),
+              // The values as offered: no deviation markers.
+              ...row.values.map((value) => value.text),
             ],
           })),
-          {
-            cells: [
-              'Deviations / missing information',
-              '',
-              ...qcr.columns.map((column) => `${column.deviations} / ${column.missing}`),
-            ],
-            style: 'total',
-          },
           // The premium comes last, just above the recommendation (alteration 3/11/2026).
           { cells: ['Premium'], style: 'section' },
           header,
@@ -727,12 +818,6 @@ export function qcrDocument(
             ? [label('Recommended option', `Option ${qcr.recommendedOption}`)]
             : []),
           label('Remarks', qcr.remarks ?? ''),
-          label(
-            'Approval',
-            decision
-              ? `${decision.status === 'APPROVED' ? 'Approved' : 'Rejected'} by ${decision.by} on ${formatDate(decision.at.slice(0, 10))}${decision.comment ? `: ${decision.comment}` : ''}`
-              : 'Not yet approved',
-          ),
         ],
       },
       summarySheet(summary),
@@ -764,6 +849,7 @@ export function placementSlipDocument(
         name: 'Placement Slip',
         widths: [36, 60],
         rows: [
+          referenceRow(record.reference),
           { cells: ['PLACEMENT SLIP — GROUP HEALTH INSURANCE', null], style: 'title' },
           label('To', quote.insurerName),
           ...insuredRows(record),

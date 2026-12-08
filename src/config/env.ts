@@ -69,6 +69,19 @@ export const EnvSchema = z
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
     MONGODB_URI: MongoUriSchema,
     JWT_SECRET: z.string().min(32, 'Must be at least 32 characters'),
+    /**
+     * Encrypts sensitive identifiers kept on clients (the Aadhaar number): 32 bytes, base64. Set
+     * it in production and never change it, or what is stored cannot be read; without it a key is
+     * derived from JWT_SECRET (so rotating JWT_SECRET would lose them).
+     */
+    DATA_ENCRYPTION_KEY: z
+      .string()
+      .trim()
+      .refine(
+        (value) => Buffer.from(value, 'base64').length === 32,
+        'Must be 32 bytes, base64-encoded (openssl rand -base64 32)',
+      )
+      .optional(),
     JWT_EXPIRES_IN_SECONDS: z.coerce.number().int().min(300).max(86_400),
     CORS_ORIGIN: CorsOriginsSchema,
     LOG_LEVEL: LogLevelSchema,

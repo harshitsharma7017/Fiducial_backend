@@ -49,6 +49,7 @@ import { createChatRouter } from './modules/chat/chat.routes.ts';
 import { cloudStoreFromEnv, type CloudStore } from './modules/cloud-storage/cloud-store.ts';
 import { useFileStore } from './modules/files/file-store.ts';
 import { createQcrRouter } from './modules/qcr/qcr.routes.ts';
+import { useFieldKey } from './lib/field-crypto.ts';
 import { createQcrImportRouter } from './modules/qcr-import/qcr-import.routes.ts';
 import { qcrReaderFromEnv, type QcrReader } from './modules/qcr-import/qcr-reader.ts';
 import { createWorklistsRouter } from './modules/worklists/worklists.routes.ts';
@@ -102,6 +103,8 @@ export function createApp({
   chatHub,
   chatPingMs,
 }: AppDependencies): Express {
+  // Sensitive identifiers on clients (Aadhaar) are encrypted with this key.
+  useFieldKey(config);
   const transport = mailTransport ?? transportFromEnv(config, logger);
   const store = cloudStore ?? cloudStoreFromEnv(config, logger);
   // Every file of the app goes to this store (S3 in production); the database keeps only keys.

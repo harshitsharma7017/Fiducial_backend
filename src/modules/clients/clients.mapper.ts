@@ -1,4 +1,11 @@
-import type { Address, Client, ClientLocation, Contact, OccupancyRef } from '../../shared/index.ts';
+import {
+  maskAadhaar,
+  type Address,
+  type Client,
+  type ClientLocation,
+  type Contact,
+  type OccupancyRef,
+} from '../../shared/index.ts';
 import type { ClientLocationDoc } from './client-location.model.ts';
 import type { AddressDoc, ClientDoc, ContactDoc, OccupancyRefDoc } from './client.model.ts';
 
@@ -34,6 +41,9 @@ export function toClientDto(doc: ClientDoc, locationCount: number): Client {
     contacts: doc.contacts.map(toContactDto),
     natureOfBusiness: doc.natureOfBusiness ?? null,
     occupancy: doc.occupancy ? toOccupancyRefDto(doc.occupancy) : null,
+    // Clients saved before KYC have neither.
+    pan: doc.pan ?? null,
+    aadhaarMasked: doc.aadhaarLast4 ? maskAadhaar(doc.aadhaarLast4) : null,
     locationCount,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
@@ -48,6 +58,9 @@ export function toClientAuditView(client: Client) {
     address: client.address,
     contacts: client.contacts,
     natureOfBusiness: client.natureOfBusiness,
+    pan: client.pan,
+    // Masked: the audit log never holds the full Aadhaar number.
+    aadhaar: client.aadhaarMasked,
     occupancy: client.occupancy,
   };
 }

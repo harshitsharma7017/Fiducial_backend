@@ -27,6 +27,7 @@ import { notifyGhiCaseEvent } from '../notifications/proposal-notifications.ts';
 import { membersForDocuments } from './census.service.ts';
 import {
   advanceStage,
+  returnToStage,
   assertOpen,
   auditCase,
   insurerNames,
@@ -41,7 +42,7 @@ import {
 import { GhiCaseModel, type GhiCaseDoc } from './ghi-case.model.ts';
 import { placementSlipDocument } from './ghi-documents.ts';
 import { assertCaseFiles, fileNames } from './ghi-files.service.ts';
-import { acceptedQcr } from './ghi-qcr.service.ts';
+import { acceptedOption, acceptedQcr } from './ghi-qcr.service.ts';
 import { premiumOf } from './ghi-quote-calc.ts';
 import { quoteViews } from './ghi-quotes.service.ts';
 import { caseLetterhead } from './ghi-rfq.service.ts';
@@ -97,7 +98,7 @@ export async function finalQcrState(id: string): Promise<GhiFinalQcrState> {
             qcrId: accepted.qcr._id.toHexString(),
             qcrVersion: accepted.qcr.version,
             quote: acceptedView,
-            option: chosenOption(acceptedView, accepted.qcr.clientDecision?.option ?? 1),
+            option: chosenOption(acceptedView, accepted.option),
           }
         : null,
     current,
@@ -126,12 +127,17 @@ export async function recordFinalQcr(
       'Record the client’s acceptance of the approved QCR first.',
     );
   }
+  // After premium is received the final premium can still be corrected (a new version; the
+  // earlier one is kept), with the reason; the payments are then checked against the new total.
   const received = await GhiPaymentModel.exists({ caseId: doc._id, status: 'RECEIVED' });
-  if (received && doc.finalQcr) {
-    throw conflict(
-      ERROR_CODES.CONFLICT,
-      'Premium has been received against the final terms. Correct the payments first if the premium changed.',
-    );
+  if (received && doc.finalQcr && !input.note) {
+    throw validationError([
+      {
+        location: 'body',
+        path: 'note',
+        message: 'Premium has been received: say why the final premium changed',
+      },
+    ]);
   }
   if (new Decimal(input.basePremium).lessThanOrEqualTo(0)) {
     throw validationError([
@@ -198,7 +204,7 @@ export async function recordFinalQcr(
           activity: {
             at: now,
             actorId,
-            message: `Final QCR ${doc.finalQcr ? 'revised' : 'recorded'} with ${insurerName}${(accepted.qcr.clientDecision?.option ?? 1) > 1 ? `, Option ${accepted.qcr.clientDecision?.option}` : ''}: total ₹${premium.totalPremium} (accepted quote ₹${new Decimal(accepted.quote.totalPremium?.toString() ?? '0').toFixed(2)})`,
+            message: `Final QCR ${doc.finalQcr ? 'revised' : 'recorded'} with ${insurerName}${accepted.option > 1 ? `, Option ${accepted.option}` : ''}: total ₹${premium.totalPremium} (accepted quote ₹${new Decimal(accepted.quote.totalPremium?.toString() ?? '0').toFixed(2)})`,
           },
         },
       },
@@ -207,6 +213,14 @@ export async function recordFinalQcr(
     if (result.modifiedCount === 0)
       throw conflict(ERROR_CODES.GHI_LOCKED, 'This case is closed or placed.');
     await advanceStage(doc._id, 'PAYMENT', actorId, session);
+    // A premium corrected after payment: the case is at Placement Slip only while the premium
+    // received still covers the new total; otherwise it goes back to Payment.
+    const payments = await GhiPaymentModel.find({ caseId: doc._id }, { amount: 1, status: 1 })
+      .session(session)
+      .lean();
+    const settled = totals(payments, new Decimal(premium.totalPremium)).settled;
+    if (settled) await advanceStage(doc._id, 'PLACEMENT_SLIP', actorId, session);
+    else await returnToStage(doc._id, 'PAYMENT', ['PLACEMENT_SLIP'], actorId, session);
     await auditCase(
       actor,
       AUDIT_ACTIONS.GHI_FINAL_QCR_RECORDED,
@@ -507,11 +521,11 @@ export async function placementSlipFile(id: string, format: 'xlsx' | 'pdf', acto
   ]);
   const qcr = await GhiQcrModel.findOne(
     { _id: doc.finalQcr.qcrId, caseId: doc._id },
-    { version: 1, clientDecision: 1 },
+    { version: 1, clientDecision: 1, recommendedOption: 1 },
   ).lean();
   const option =
     ghiQuoteOptions(doc.requirements).find(
-      (item) => item.option === (qcr?.clientDecision?.option ?? 1),
+      (item) => item.option === (qcr ? acceptedOption(qcr) : 1),
     ) ?? null;
   const model = placementSlipDocument(
     record,

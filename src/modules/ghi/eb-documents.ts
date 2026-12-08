@@ -6,7 +6,6 @@ import {
   GHI_AGE_GROUP_LABELS,
   GHI_CASE_TYPE_LABELS,
   GHI_GENDER_LABELS,
-  GHI_QCR_STATUS_LABELS,
   GHI_RELATIONSHIPS,
   GHI_RELATIONSHIP_LABELS,
   ebQuoteOptions,
@@ -31,8 +30,20 @@ import {
   type GpaCaseRecord,
   type GtliCaseRecord,
 } from '../../shared/index.ts';
-import { claimsSheet, summarySheet } from './ghi-documents.ts';
-import { money, type DocumentModel, type SheetModel, type SheetRow } from './ghi-sheet.ts';
+import {
+  claimsSheet,
+  familyDefinitionRows,
+  familyOfPlan,
+  familySizeOfPlan,
+  summarySheet,
+} from './ghi-documents.ts';
+import {
+  money,
+  referenceRow,
+  type DocumentModel,
+  type SheetModel,
+  type SheetRow,
+} from './ghi-sheet.ts';
 
 // The built-in GPA and GTLI documents (open question 15: the client's layouts have not been
 // received): the RFQ (6.2), the QCR (8.6) and the placement slip (11.1), as sheets written to
@@ -49,7 +60,6 @@ function periodText(record: EbCaseRecord): string {
 
 function insuredRows(record: EbCaseRecord): SheetRow[] {
   return [
-    label('Reference', record.reference),
     label('Product', `${record.product} (${EB_PRODUCT_NAMES[record.product]})`),
     label('Insured name', record.client.name),
     label('Address', record.client.address),
@@ -253,6 +263,7 @@ export function planRows(plan: EbPlanAssignment | null): SheetRow[] {
   return [
     { cells: ['Family plan'], style: 'section' },
     label('Plan', `${plan.name} (code ${plan.code}), version ${plan.versionNumber}`),
+    label('Family definition', familySizeOfPlan(plan)),
     ...plan.slots.map((slot, index) => label(`Slot ${index + 1}`, slotText(slot))),
     label('Parents and parents-in-law', mixingText(plan)),
     ...(plan.clientConfirmed ? [] : [label('Status', awaitingText(plan.openQuestions))]),
@@ -333,10 +344,13 @@ export function ebRfqDocument(
     title: `${record.product} RFQ ${record.reference} v${version} — ${record.client.name}`,
     fileBase: `${record.product}-RFQ-${record.reference}-v${version}`,
     sheets: [
+      // The census summary is the RFQ's first page, then the Data Sheet.
+      summarySheet(summary, record.reference),
       {
         name: `${record.product} Data Sheet`,
         widths: [34, 70],
         rows: [
+          referenceRow(record.reference),
           { cells: [`REQUEST FOR QUOTATION — ${productTitle(record)}`, null], style: 'title' },
           label('RFQ version', `v${version}`),
           label('Quotes needed by', formatDate(record.dueDate)),
@@ -346,13 +360,12 @@ export function ebRfqDocument(
           ...contactRows(record),
           {
             cells: [
-              'This RFQ is in Fiducial’s built-in layout (the client’s layout has not been received). The census summary, the previous years’ claims and every insured member follow as annexures.',
+              'This RFQ is in Fiducial’s built-in layout (the client’s layout has not been received). The census summary comes first; the previous years’ claims and every insured member follow as annexures.',
             ],
             style: 'note',
           },
         ],
       },
-      summarySheet(summary),
       claimsSheet(record),
       membersSheet(members, record.product),
     ],
@@ -366,7 +379,6 @@ export function ebQcrDocument(
 ): DocumentModel {
   const span = 2 + qcr.columns.length;
   const blank = () => Array.from({ length: span - 1 }, () => null);
-  const decision = qcr.decision;
   /** The insurers' column heads, over the terms and again over the premium. */
   const header: SheetRow = {
     cells: [
@@ -374,7 +386,7 @@ export function ebQcrDocument(
       'As asked in the RFQ',
       ...qcr.columns.map(
         (column) =>
-          `${column.insurerName} (quote v${column.quoteVersion})${column.lowest ? ' — lowest' : ''}${column.recommended ? ' — recommended' : ''}`,
+          `${column.insurerName}${column.lowest ? ' — lowest' : ''}${column.recommended ? ' — recommended' : ''}`,
       ),
     ],
     style: 'header',
@@ -387,20 +399,18 @@ export function ebQcrDocument(
         name: 'QCR',
         widths: [34, 26, ...qcr.columns.map(() => 26)],
         rows: [
+          referenceRow(record.reference),
           {
             cells: [`QUOTE COMPARISON REPORT — ${productTitle(record)}`, ...blank()],
             style: 'title',
           },
           label('Insured name', record.client.name),
-          label(
-            'Reference',
-            `${record.reference} (QCR v${qcr.version}, ${GHI_QCR_STATUS_LABELS[qcr.status]})`,
-          ),
           label('Policy period', periodText(record)),
           label(
             'Census',
             `${summary.employees} employees, ${summary.lives} lives, total sum insured ${rupeesText(summary.totalSumInsured)}`,
           ),
+          ...familyDefinitionRows(record.plan ? familyOfPlan(record.plan) : null),
           ...addonRows(record.requirements.addons),
           { cells: ['Terms offered'], style: 'section' },
           header,
@@ -408,28 +418,10 @@ export function ebQcrDocument(
             cells: [
               row.label,
               row.requested,
-              ...row.values.map((value) =>
-                value.kind === 'DEVIATION'
-                  ? `${value.text} (deviation)`
-                  : value.kind === 'MISSING'
-                    ? `${value.text} (missing)`
-                    : value.kind === 'BETTER'
-                      ? `${value.text} (better)`
-                      : value.text,
-              ),
+              // The values as offered: no deviation markers.
+              ...row.values.map((value) => value.text),
             ],
           })),
-          {
-            cells: [
-              'Deviations / missing information',
-              '',
-              ...qcr.columns.map(
-                (column) =>
-                  `${column.deviations.filter((item) => item.kind === 'DEVIATION').length} / ${column.deviations.filter((item) => item.kind === 'MISSING').length}`,
-              ),
-            ],
-            style: 'total',
-          },
           // The premium comes last, just above the recommendation (alteration 3/11/2026).
           { cells: ['Premium'], style: 'section' },
           header,
@@ -443,12 +435,6 @@ export function ebQcrDocument(
             ? [label('Recommended option', `Option ${qcr.recommendedOption}`)]
             : []),
           label('Remarks', qcr.remarks ?? ''),
-          label(
-            'Approval',
-            decision
-              ? `${decision.status === 'APPROVED' ? 'Approved' : 'Rejected'} by ${decision.by} on ${formatDate(decision.at.slice(0, 10))}${decision.comment ? `: ${decision.comment}` : ''}`
-              : 'Not yet approved',
-          ),
         ],
       },
       summarySheet(summary),
@@ -492,6 +478,7 @@ export function ebPlacementSlipDocument(
         name: 'Placement Slip',
         widths: [36, 60],
         rows: [
+          referenceRow(record.reference),
           { cells: [`PLACEMENT SLIP — ${productTitle(record)}`, null], style: 'title' },
           label('To', input.insurerName),
           ...insuredRows(record),

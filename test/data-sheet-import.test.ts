@@ -237,3 +237,137 @@ describe('DS-08: reading the client’s Data Sheet workbook', () => {
     expect(text.body.details[0].message).toMatch(/^This is not an Excel workbook/);
   });
 });
+
+describe('the Data Sheet download', () => {
+  it('writes the case’s Data Sheet in the client’s layout, and the import reads it back', async () => {
+    await request(app)
+      .put(`/api/v1/proposals/${caseId}/data-sheet`)
+      .set(bearer(manager))
+      .send({
+        dueDate: '2026-11-20',
+        policyStart: '2026-12-01',
+        policyEnd: '2027-11-30',
+        locations: [
+          {
+            locationId,
+            buildings: [{ name: 'Main shed', sqFt: '1000', ratePerSqFt: '2000', amount: '' }],
+            fire: [
+              { key: 'FFF', sqFt: null, ratePerSqFt: null, amount: '500000' },
+              { key: 'GENSET', sqFt: null, ratePerSqFt: null, amount: '100000' },
+              { key: 'STOCKS', sqFt: null, ratePerSqFt: null, amount: '6000000' },
+            ],
+            hypothecation: 'State Bank of India, Fort',
+            openStock: null,
+            risk: {
+              fireFighting: 'Hydrants and extinguishers',
+              buildingAge: '',
+              construction: 'RCC',
+              electrical: '',
+              claimExperience: '',
+              watchAndWard: '',
+              workingHours: '',
+              stockComposition: 'Cotton and yarn',
+              basementExposure: '',
+            },
+          },
+        ],
+        fireOption2: [],
+        sections: [
+          {
+            code: 'MONEY',
+            included: true,
+            proposed1: null,
+            proposed2: null,
+            lines: { cashInSafe: '200000' },
+            lines2: {},
+            existingLines: {},
+          },
+          {
+            code: 'PLATE_GLASS',
+            included: true,
+            proposed1: null,
+            proposed2: null,
+            lines: {},
+            lines2: {},
+            existingLines: {},
+            annexure: [
+              {
+                description: 'Showroom front',
+                quantity: '4',
+                dimensions: '2 x 3 m',
+                makeModel: null,
+                serialNo: null,
+                year: null,
+                sumInsured: '150000',
+              },
+            ],
+          },
+        ],
+        claims: [],
+        notes: null,
+      })
+      .expect(200);
+    const download = await request(app)
+      .get(`/api/v1/proposals/${caseId}/data-sheet/download`)
+      .set(bearer(manager))
+      .buffer(true)
+      .parse((res, done) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => done(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    expect(download.headers['content-disposition']).toMatch(/Data-Sheet-.*\.xlsx/);
+
+    // The client changes a sum insured and sends it back.
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(download.body as ArrayBuffer);
+    const sheet = workbook.getWorksheet('Data Sheet')!;
+    sheet.getCell(rowOf(sheet, 'All types of stock'), 5).value = 7500000;
+    const returned = Buffer.from(await workbook.xlsx.writeBuffer());
+
+    const read = await upload(returned).expect(200);
+    expect(read.body.insured).toMatchObject({
+      name: 'Import Test Mills',
+      gstin: '27AAPFU0939F1ZV',
+    });
+    const [location] = read.body.locations;
+    expect(location).toMatchObject({
+      suggestedLocationId: locationId,
+      hypothecation: 'State Bank of India, Fort',
+    });
+    expect(location.buildings).toEqual([
+      { name: 'Building - Main shed', sqFt: '1000', ratePerSqFt: '2000', amount: null },
+    ]);
+    expect(location.fire).toEqual([
+      { key: 'FFF', sqFt: null, ratePerSqFt: null, amount: '500000' },
+      { key: 'GENSET', sqFt: null, ratePerSqFt: null, amount: '100000' },
+      { key: 'STOCKS', sqFt: null, ratePerSqFt: null, amount: '7500000' },
+    ]);
+    expect(location.risk).toEqual({
+      fireFighting: 'Hydrants and extinguishers',
+      construction: 'RCC',
+      stockComposition: 'Cotton and yarn',
+    });
+    expect(read.body.sections).toEqual([
+      { code: 'MONEY', lines: { cashInSafe: '200000' }, proposed1: null, annexure: [] },
+      {
+        code: 'PLATE_GLASS',
+        lines: {},
+        proposed1: null,
+        annexure: [
+          {
+            description: 'Showroom front',
+            quantity: '4',
+            dimensions: '2 x 3 m',
+            makeModel: null,
+            serialNo: null,
+            year: null,
+            sumInsured: '150000',
+          },
+        ],
+      },
+    ]);
+    expect(read.body.warnings).toEqual([]);
+  });
+});

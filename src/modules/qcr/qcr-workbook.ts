@@ -1,14 +1,17 @@
-import { continuesPolicy, renewalWord } from '../../shared/case-types.ts';
+import { continuesPolicy } from '../../shared/case-types.ts';
 import {
   QUOTE_OPTION_LABELS,
   formatDate,
+  formatIndianNumber,
+  wholeRupees,
   type CatalogItem,
   type ProposalRecord,
   type Qcr,
 } from '../../shared/index.ts';
 import ExcelJS from 'exceljs';
 import type { ClientDoc } from '../clients/client.model.ts';
-import { NOTE_FILL_ARGB, SECTION_HEADING_FILL_ARGB } from '../documents/document-theme.ts';
+import { Decimal } from '../../lib/decimal.ts';
+import { NOTE_FILL_ARGB } from '../documents/document-theme.ts';
 import { fillTerrorismNote } from './qcr-notes.ts';
 import { documentNotes, fillContextOf } from '../proposals/rfq-template.ts';
 import {
@@ -28,15 +31,88 @@ import {
 } from '../proposals/rfq-workbook.ts';
 
 // The built-in QCR, used until the client's QCR template is uploaded: the premium comparison per
-// option (existing policy and insurers side by side, the lowest total marked), the broker's
+// option (existing policy and insurers side by side), the broker's
 // recommendation, remarks and payment, then the schedule, annexure and risk details.
 
-// A stronger green than the template's own light-green cells, so the lowest total stands out.
-const LOWEST_FILL: ExcelJS.Fill = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FF92D050' },
+/** The sum insured column of each option's block (client, Dec 2026). */
+const SUM_INSURED_LABELS: Record<Qcr['options'][number]['option'], string> = {
+  EXISTING: 'Existing Sum Insured',
+  P1: 'Proposed Sum Insured (Option 1)',
+  P2: 'Proposed Sum Insured (Option 2)',
+  P3: 'Proposed Sum Insured (Option 3)',
 };
+
+/** An option's total sum insured, from the sections the QCR compares; null when none. */
+function optionTotal(qcr: Qcr, option: Qcr['options'][number]['option']): string | null {
+  const sections = qcr.options.find((item) => item.option === option)?.sections ?? [];
+  if (sections.length === 0) return null;
+  return sections
+    .reduce((total, section) => total.plus(section.sumInsured ?? '0'), new Decimal(0))
+    .toFixed();
+}
+
+/**
+ * The first page's header: the insured, the existing policy, the policy period and name on the
+ * left; the sums insured in a block at the right, its text centred (client, Dec 2026).
+ */
+function headerWithSumInsured(
+  sheet: ExcelJS.Worksheet,
+  record: ProposalRecord,
+  qcr: Qcr,
+  span: number,
+) {
+  const period =
+    record.policyStart && record.policyEnd
+      ? `${formatDate(record.policyStart)} to ${formatDate(record.policyEnd)}`
+      : record.policyStart
+        ? `From ${formatDate(record.policyStart)}, for 1 year`
+        : 'For 1 year from the date of payment';
+  const left: [string, string][] = [
+    ['Insured Name:', record.client.name],
+    ...(record.existing
+      ? ([
+          ['Existing Insurer:', record.existing.insurer],
+          ['Existing Policy No:', record.existing.policyNumber ?? ''],
+        ] as [string, string][])
+      : []),
+    ['Policy Period:', period],
+    [
+      'Policy Name:',
+      record.product ? `Property Insurance (${record.product.name})` : 'Property Insurance',
+    ],
+  ];
+  const rupees = (value: string) => `₹${formatIndianNumber(wholeRupees(value), 0)}`;
+  const sums = (['EXISTING', 'P1', 'P2', 'P3'] as const).flatMap((option) => {
+    const total = optionTotal(qcr, option);
+    return total === null ? [] : [[SUM_INSURED_LABELS[option], rupees(total)] as const];
+  });
+  const right: string[] =
+    sums.length > 0 ? ['Sum Insured', ...sums.flatMap(([label, value]) => [label, value])] : [];
+  // The block takes the last column, or the last two when the table is wide enough.
+  const blockWidth = right.length === 0 ? 0 : span >= 5 ? 2 : 1;
+  const blockStart = span - blockWidth + 1;
+  const valueEnd = blockWidth === 0 ? span : blockStart - 1;
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    const row = sheet.addRow([]);
+    const pair = left[index];
+    if (pair) {
+      row.getCell(1).value = pair[0];
+      row.getCell(1).font = { bold: true };
+      row.getCell(2).value = pair[1];
+      row.getCell(2).alignment = { wrapText: true, vertical: 'top' };
+    }
+    if (valueEnd > 2) sheet.mergeCells(row.number, 2, row.number, valueEnd);
+    const text = right[index];
+    if (blockWidth > 0) {
+      if (blockWidth > 1) sheet.mergeCells(row.number, blockStart, row.number, span);
+      const cell = row.getCell(blockStart);
+      cell.value = text ?? null;
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      // The heading and the labels bold; the figures plain.
+      cell.font = { bold: index === 0 || index % 2 === 1 };
+    }
+  }
+}
 const amount = (value: string | null) => (value === null ? null : Number(value));
 
 function comparison(
@@ -59,15 +135,13 @@ function comparison(
   referenceCell.alignment = { horizontal: 'right', vertical: 'middle' };
   referenceCell.font = { bold: true };
   referenceCell.border = { top: {}, left: {}, bottom: {}, right: {} };
-  title(sheet, `PREMIUM COMPARISON — ${renewal ? renewalWord(record.type) : 'NEW BUSINESS'}`, span);
-  labelled(sheet, 'Insured Name:', record.client.name, span);
-  if (record.existing) {
-    labelled(sheet, 'Existing Insurer:', record.existing.insurer, span);
-    labelled(sheet, 'Existing Policy No:', record.existing.policyNumber ?? '', span);
-  }
-  if (record.policyStart) labelled(sheet, 'Policy starts:', formatDate(record.policyStart), span);
-  // The policy's name on the first page (client review, 27 Oct 2026).
-  if (record.product) labelled(sheet, 'Policy Name:', record.product.name, span);
+  // The heading by the kind of policy (client, Dec 2026): a renewal or roll over, or new.
+  title(
+    sheet,
+    renewal ? 'Premium Comparison – For Renewal Policy' : 'Premium Comparison – For New Policy',
+    span,
+  );
+  headerWithSumInsured(sheet, record, qcr, span);
   const name = (insurerId: string) => {
     const insurer = qcr.insurers.find((item) => item.insurerId === insurerId);
     return insurer ? `${insurer.company}, ${insurer.branch}` : '';
@@ -79,23 +153,13 @@ function comparison(
     const quotes = qcr.insurers.map((insurer) =>
       option.quotes.find((quote) => quote.insurerId === insurer.insurerId),
     );
-    const head = header(sheet, [
+    header(sheet, [
       'Coverage Section',
       // The renewal's Existing block compares the insurers on last year's sum insured.
-      option.option === 'EXISTING' ? 'Existing sum insured' : 'Sum insured',
-      ...qcr.insurers.map(
-        (insurer, index) =>
-          `${insurer.company}, ${insurer.branch}${quotes[index]?.lowest ? ' (lowest total)' : ''}`,
-      ),
+      SUM_INSURED_LABELS[option.option],
+      // No lowest premium marked (client, Dec 2026).
+      ...qcr.insurers.map((insurer) => `${insurer.company}, ${insurer.branch}`),
     ]);
-    quotes.forEach((quote, index) => {
-      if (!quote?.lowest) return;
-      // The lowest quote's heading is green; navy text reads on it where white would not.
-      const cell = head.getCell(3 + index);
-      cell.fill = LOWEST_FILL;
-      cell.font = { bold: true, color: { argb: SECTION_HEADING_FILL_ARGB } };
-    });
-    const firstColumn = 3;
     const moneyColumns = Array.from({ length: span - 1 }, (_, index) => index + 2);
     const quoted = (premium: string | null | undefined) =>
       premium ? Number(premium) : 'Not quoted';
@@ -170,18 +234,9 @@ function comparison(
     const any = (pick: (quote: Quote) => Totals | null) =>
       quotes.some((quote) => quote && pick(quote) !== null);
     // "Premium without terrorism" first, then "Premium with terrorism", as the client's format.
-    const totalWithout = !hasFire
-      ? totalRows('Premium', (quote) => quote.totals)
-      : any(withoutTerrorism)
-        ? totalRows('Premium without terrorism', withoutTerrorism)
-        : null;
-    const totalWith =
-      hasFire && any(withTerrorism) ? totalRows('Premium with terrorism', withTerrorism) : null;
-    quotes.forEach((quote, index) => {
-      if (!quote?.lowest) return;
-      const row = totalWithout && withoutTerrorism(quote) ? totalWithout : totalWith;
-      if (row) row.getCell(firstColumn + index).fill = LOWEST_FILL;
-    });
+    if (!hasFire) totalRows('Premium', (quote) => quote.totals);
+    else if (any(withoutTerrorism)) totalRows('Premium without terrorism', withoutTerrorism);
+    if (hasFire && any(withTerrorism)) totalRows('Premium with terrorism', withTerrorism);
     // B2: the terrorism cover's own extra net premium, per insurer that quoted both Fire figures.
     if (
       quotes.some((quote) => quote?.terrorismExtra !== null && quote?.terrorismExtra !== undefined)

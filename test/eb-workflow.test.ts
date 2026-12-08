@@ -193,7 +193,11 @@ describe('GPA case from creation to placement', () => {
       request(app).get(c('/rfq/document?format=xlsx')).set(bearer(world.exec)),
     ).expect(200);
     const rfq = await readWorkbook(document.body as Buffer);
-    expect(rfq.worksheets[0]?.name).toBe('GPA Data Sheet');
+    // The census summary is the RFQ's first page, then the Data Sheet.
+    expect(rfq.worksheets.slice(0, 2).map((sheet) => sheet.name)).toEqual([
+      'Census Summary',
+      'GPA Data Sheet',
+    ]);
     const emailed = await request(app)
       .post(c('/rfq/email'))
       .set(bearer(world.exec))

@@ -261,7 +261,7 @@ describe('quote against the RFQ', () => {
     },
     roomRent: { kind: 'PERCENT_OF_SI', normal: '1', icu: '2' },
     parentsCoPayPercent: '10',
-    corporateBuffer: { amount: '1000000', perFamilyLimit: null, note: null },
+    corporateBuffer: { amount: '1000000', perFamilyLimit: null, note: null, noBuffer: null },
   };
 
   it('matches a quote that gives what was asked', () => {
@@ -376,5 +376,62 @@ describe('compareTerms with removed benefits', () => {
     // The rest stays: the new-born answer is a benefit of its own.
     expect(left).toContain('maternity.newbornCovered');
     expect(left).toContain('waivers.twoYearExclusions');
+  });
+});
+
+describe('corporate buffer with none', () => {
+  it('prints why there is no buffer and does not compare it', () => {
+    const asked = (amount: string | null, noBuffer: 'NOT_OPTED' | null) =>
+      compareTerms(
+        {
+          ...emptyGhiRequirements(),
+          corporateBuffer: { amount, perFamilyLimit: null, note: null, noBuffer },
+        },
+        { ...emptyGhiQuoteTerms(), corporateBufferAmount: '500000' },
+      ).find((row) => row.key === 'corporateBuffer');
+    expect(asked('0', 'NOT_OPTED')).toMatchObject({ requested: 'Not opted', kind: 'NOT_ASKED' });
+    expect(asked(null, 'NOT_OPTED')).toMatchObject({ requested: 'Not opted', kind: 'NOT_ASKED' });
+    expect(asked(null, null)).toMatchObject({ requested: 'Not stated', kind: 'NOT_ASKED' });
+    expect(asked('1000000', null)).toMatchObject({
+      requested: '₹10,00,000',
+      kind: 'DEVIATION',
+    });
+  });
+});
+
+describe('benefit answers: yes, no, waived off, not opted', () => {
+  it('prints waived off and not opted, and asks a waived-off waiver as yes', () => {
+    const rows = compareTerms(
+      {
+        ...emptyGhiRequirements(),
+        waivers: {
+          initialWaitingPeriod: 'WAIVED_OFF',
+          firstYearExclusions: null,
+          twoYearExclusions: true,
+          preExistingWaitingPeriod: false,
+        },
+      },
+      {
+        ...emptyGhiQuoteTerms(),
+        waivers: {
+          initialWaitingPeriod: false,
+          firstYearExclusions: true,
+          twoYearExclusions: true,
+          preExistingWaitingPeriod: false,
+        },
+      },
+    );
+    const row = (key: string) => rows.find((item) => item.key === key);
+    expect(row('waivers.initialWaitingPeriod')).toMatchObject({
+      requested: 'Waived off',
+      kind: 'DEVIATION',
+    });
+    expect(row('waivers.firstYearExclusions')).toMatchObject({
+      requested: 'Not opted',
+      kind: 'NOT_ASKED',
+    });
+    expect(row('waivers.twoYearExclusions')).toMatchObject({ requested: 'Yes', kind: 'MATCH' });
+    // Waived off asks for no initial waiting period at all.
+    expect(row('waitingPeriods.initialDays')).toMatchObject({ requested: '0 days' });
   });
 });

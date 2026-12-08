@@ -196,13 +196,22 @@ export async function rfqState(
   };
 }
 
-/** The RFQ's documents, with the selection summary sheet added after its own (N7 E). */
+/**
+ * The RFQ's documents, with the selection summary sheet (N7 E): the lives by age band, before the
+ * annexure listing the employees and their families.
+ */
+/** The sheets with one added before the members annexure (at the end when there is none). */
+function beforeMembers<T extends { name: string }>(sheets: readonly T[], sheet: T): T[] {
+  const at = sheets.findIndex((item) => item.name.startsWith('Annexure - Members'));
+  return at < 0 ? [...sheets, sheet] : [...sheets.slice(0, at), sheet, ...sheets.slice(at)];
+}
+
 async function rfqModel(doc: GhiCaseDoc, version: number) {
   const selection = await currentSelectionSummary(doc);
   const selectionStored = { ...selection, source: 'RFQ_VERSION' as const, rfqVersion: version };
   const withSummary = (model: DocumentModel) => ({
     ...model,
-    sheets: [...model.sheets, selectionSummarySheet(selectionStored)],
+    sheets: beforeMembers(model.sheets, selectionSummarySheet(selectionStored)),
   });
   if (productOf(doc) !== 'GMC') {
     const [record, summary, members] = await Promise.all([

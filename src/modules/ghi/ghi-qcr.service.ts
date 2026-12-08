@@ -419,6 +419,17 @@ export async function submitQcr(id: string, qcrId: string, actor: Actor): Promis
   const qcr = await loadLatest(doc, qcrId);
   if (qcr.status !== 'DRAFT')
     throw conflict(ERROR_CODES.CONFLICT, `QCR v${qcr.version} is not a draft.`);
+  // No client approval step: the approved QCR's recommended insurer is the one placed.
+  if (!qcr.recommendedInsurerId) {
+    throw validationError([
+      {
+        location: 'body',
+        path: 'recommendedInsurerId',
+        message:
+          'Recommend an insurer before submitting the QCR: it is the one placed once approved',
+      },
+    ]);
+  }
   const actorId = new Types.ObjectId(actor.id);
   await withTransaction(async (session) => {
     const result = await GhiQcrModel.updateOne(
@@ -502,6 +513,9 @@ export async function decideQcr(
     );
     if (input.decision === 'REJECTED')
       await returnToStage(doc._id, 'QCR', ['APPROVAL'], actorId, session);
+    // No client approval step: an approved QCR with a recommended insurer goes on to the final
+    // QCR with that insurer and option.
+    else if (qcr.recommendedInsurerId) await advanceStage(doc._id, 'FINAL_QCR', actorId, session);
     await auditCase(
       actor,
       input.decision === 'APPROVED'
@@ -803,14 +817,26 @@ export async function recordClientDecision(
 /** The latest QCR the client accepted, with its quote; null until then. */
 export async function acceptedQcr(caseId: Types.ObjectId) {
   const qcr = await latestQcr(caseId);
-  if (
-    !qcr ||
-    qcr.status !== 'APPROVED' ||
-    qcr.clientDecision?.decision !== 'ACCEPTED' ||
-    !qcr.clientDecision.quoteId
-  ) {
-    return null;
+  if (!qcr || qcr.status !== 'APPROVED') return null;
+  // A client's decision recorded before the step was removed still counts.
+  if (qcr.clientDecision?.decision === 'ACCEPTED' && qcr.clientDecision.quoteId) {
+    const quote = await GhiQuoteModel.findOne({ _id: qcr.clientDecision.quoteId, caseId }).lean();
+    return quote ? { qcr, quote, option: qcr.clientDecision.option ?? 1 } : null;
   }
-  const quote = await GhiQuoteModel.findOne({ _id: qcr.clientDecision.quoteId, caseId }).lean();
-  return quote ? { qcr, quote } : null;
+  // No client approval step: the approved QCR's recommended insurer and option are taken.
+  if (!qcr.recommendedInsurerId) return null;
+  const quote = await GhiQuoteModel.findOne({
+    _id: { $in: qcr.quoteIds },
+    caseId,
+    insurerId: qcr.recommendedInsurerId,
+  }).lean();
+  return quote ? { qcr, quote, option: qcr.recommendedOption ?? 1 } : null;
+}
+
+/** The option taken from a QCR: the client's recorded choice, else the recommended one. */
+export function acceptedOption(qcr: {
+  clientDecision?: { option?: number | null } | null;
+  recommendedOption?: number;
+}): number {
+  return qcr.clientDecision?.option ?? qcr.recommendedOption ?? 1;
 }

@@ -46,7 +46,8 @@ describe('gmcFamilyCover', () => {
       compareTerms(requirements, emptyGhiQuoteTerms(), covered).find(
         (item) => item.key === 'parentsCoPayPercent',
       );
-    expect(row(false)?.kind).toBe('NOT_ASKED');
+    // Parents not covered: no co-payment row at all.
+    expect(row(false)).toBeUndefined();
     expect(row(true)?.kind).toBe('MISSING');
   });
 });

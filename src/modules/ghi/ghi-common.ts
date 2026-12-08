@@ -3,8 +3,7 @@ import {
   ERROR_CODES,
   GHI_STAGES,
   GHI_STAGE_LABELS,
-  GHI_WAIVERS,
-  GHI_WAIVER_LABELS,
+  benefitAsked,
   type AuditAction,
   type GhiCaseRecord,
   type GhiCensusSummary,
@@ -148,28 +147,19 @@ export function missingRequirements(doc: GhiCaseDoc): string[] {
   if (requirements.coverageType === null)
     missing.push('Coverage type (family floater or individual)');
   if (requirements.sumInsuredOptions.length === 0) missing.push('Sums insured on offer');
-  // A standard benefit removed from the case is not asked, so it is not needed.
+  // Each benefit and waiver is answered yes, no, waived off or not opted (blank): not opted is an
+  // answer, so none is needed. Maternity asked for (yes or waived off) needs its limits; a removed
+  // standard benefit is not asked.
   const removed = new Set(requirements.removedBenefits ?? []);
-  if (!removed.has('maternity') && requirements.maternity.covered === null) {
-    missing.push('Maternity: covered or not');
-  }
-  if (!removed.has('maternity') && requirements.maternity.covered) {
+  if (!removed.has('maternity') && benefitAsked(requirements.maternity.covered)) {
     if (requirements.maternity.normalLimit === null)
       missing.push('Maternity limit: normal delivery');
     if (requirements.maternity.cesareanLimit === null) missing.push('Maternity limit: caesarean');
-  }
-  if (!removed.has('preExistingDiseases') && requirements.preExistingDiseases.covered === null) {
-    missing.push('Pre-existing diseases: covered or not');
   }
   if (requirements.roomRent.kind === null) missing.push('Room rent');
   else if (requirements.roomRent.kind !== 'NO_LIMIT') {
     if (requirements.roomRent.normal === null) missing.push('Room rent: normal room limit');
     if (requirements.roomRent.icu === null) missing.push('Room rent: ICU limit');
-  }
-  for (const waiver of GHI_WAIVERS) {
-    if (!removed.has(waiver) && requirements.waivers[waiver] === null) {
-      missing.push(GHI_WAIVER_LABELS[waiver]);
-    }
   }
   if (gmcFamilyCover(doc).parentsCovered && requirements.parentsCoPayPercent === null) {
     missing.push('Co-payment for parents');
@@ -197,11 +187,15 @@ export function requirementsOut(requirements: GhiRequirementsInput): GhiRequirem
     // Cases saved before add-on covers existed have none.
     addons: requirements.addons ?? [],
     // GMC only (GPA and GTLI share this mapping but have no such fields): cases saved before
-    // removed and own benefits existed have none.
+    // removed and own benefits, or the reason for no buffer, existed have none.
     ...('waivers' in requirements
       ? {
           removedBenefits: requirements.removedBenefits ?? [],
           customBenefits: requirements.customBenefits ?? [],
+          corporateBuffer: {
+            ...requirements.corporateBuffer,
+            noBuffer: requirements.corporateBuffer.noBuffer ?? null,
+          },
         }
       : {}),
     claims: requirements.claims.map((claim) => {

@@ -74,6 +74,11 @@ const lifeRates = {
   note: 'Above rates are exclusive of 18% GST',
 };
 
+/** The RFQ preview's Data Sheet (the census summary is its first page). */
+const isDataSheet = (sheet: { name: string }) => sheet.name === 'GHI Data Sheet';
+const dataSheetOf = (preview: { sheets: { name: string; rows: string[][] }[] }) =>
+  preview.sheets.find(isDataSheet)!;
+
 const requirements = (): GhiRequirementsInput => ({
   company: {
     natureOfBusiness: 'Software services',
@@ -103,7 +108,7 @@ const requirements = (): GhiRequirementsInput => ({
   },
   roomRent: { kind: 'PERCENT_OF_SI', normal: '1', icu: '2' },
   parentsCoPayPercent: '20',
-  corporateBuffer: { amount: '1000000', perFamilyLimit: '200000', note: null },
+  corporateBuffer: { amount: '1000000', perFamilyLimit: '200000', note: null, noBuffer: null },
   claims: [
     {
       policyYear: '2025-26',
@@ -423,7 +428,7 @@ describe('group health case (G1, G2)', () => {
     ]);
     const preview = (await request(app).get(c('/rfq/preview')).set(bearer(readOnly)).expect(200))
       .body;
-    expect(preview.sheets[0].rows).toContainEqual([
+    expect(dataSheetOf(preview).rows).toContainEqual([
       'Add-on covers',
       'Ambulance cover; Lasik surgery; Dental cover',
     ]);
@@ -456,14 +461,17 @@ describe('group health case (G1, G2)', () => {
     expect(saved.body.missing).not.toContain('30-day initial waiting period waived');
     const rows = (
       await request(app).get(c('/rfq/preview')).set(bearer(readOnly)).expect(200)
-    ).body.sheets[0].rows.map((row: string[]) => row[0]);
+    ).body.sheets
+      .find(isDataSheet)
+      .rows.map((row: string[]) => row[0]);
     expect(rows).not.toContain('Maternity');
     expect(rows).not.toContain('30-day initial waiting period waived');
     expect(rows).toContain('First-year exclusions waived');
-    const all = (await request(app).get(c('/rfq/preview')).set(bearer(readOnly)).expect(200)).body
-      .sheets[0].rows;
+    const all = (
+      await request(app).get(c('/rfq/preview')).set(bearer(readOnly)).expect(200)
+    ).body.sheets.find(isDataSheet).rows;
     expect(all).toContainEqual(['Lasik covered', 'Yes (Above 7 dioptres)']);
-    expect(all).toContainEqual(['Domiciliary treatment', 'Not stated']);
+    expect(all).toContainEqual(['Domiciliary treatment', 'Not opted']);
     // An own benefit cannot take a standard one's name.
     const clash = await request(app)
       .put(c('/requirements'))
@@ -480,6 +488,60 @@ describe('group health case (G1, G2)', () => {
       }),
     ]);
     await request(app).put(c('/requirements')).set(bearer(exec)).send(requirements()).expect(200);
+  });
+
+  it('reads the previous years’ premium and claims from Excel into the form', async () => {
+    const template = await request(app)
+      .get(c('/claims/template'))
+      .set(bearer(exec))
+      .buffer(true)
+      .parse((res, done) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => done(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(template.body as ArrayBuffer);
+    const sheet = workbook.getWorksheet('Previous years')!;
+    // Filled with the case's years.
+    expect(sheet.getRow(2).getCell(1).value).toBe('2025-26');
+    expect(sheet.getRow(2).getCell(4).value).toBe('1000000.00');
+    // A premium typed with Indian grouping, a third year, and a row that is not valid.
+    sheet.getRow(2).getCell(4).value = '12,50,000';
+    sheet.getRow(4).values = ['2023-24', 'New Health Co', 100, 800000, 300000, null, 9];
+    sheet.addRow(['last year', 'X', null, null, null, null, null]);
+    sheet.addRow(['2022-23', 'New Health Co', 90, 700000, null, null, null]);
+    const filled = Buffer.from(await workbook.xlsx.writeBuffer());
+    const imported = await request(app)
+      .post(c('/claims/import'))
+      .set(bearer(exec))
+      .set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .send(filled)
+      .expect(200);
+    expect(imported.body.claims.map((claim: { policyYear: string }) => claim.policyYear)).toEqual([
+      '2025-26',
+      '2024-25',
+      '2023-24',
+    ]);
+    expect(imported.body.claims[0]).toMatchObject({ premium: '1250000', livesCovered: 120 });
+    expect(imported.body.claims[2]).toMatchObject({
+      insurer: 'New Health Co',
+      premium: '800000',
+      claimsOutstanding: null,
+      claimCount: 9,
+    });
+    expect(imported.body.issues).toEqual([
+      { row: 5, message: expect.stringMatching(/^Policy year \(e\.g\. 2025-26\): /) },
+      { row: 6, message: 'At most 3 years are kept: this row is left out' },
+    ]);
+    // Not a workbook: refused.
+    await request(app)
+      .post(c('/claims/import'))
+      .set(bearer(exec))
+      .set('Content-Type', 'application/octet-stream')
+      .send(Buffer.from('not a workbook'))
+      .expect(400);
   });
 
   it('imports the company details from Excel into the form and keeps the workbook (3/11/2026)', async () => {
@@ -855,14 +917,20 @@ describe('RFQ (G5)', () => {
 
     const preview = (await request(app).get(c('/rfq/preview')).set(bearer(readOnly)).expect(200))
       .body;
-    // N7 adds the RFQ Selection Summary Sheet after the RFQ's own sheets.
+    // N7's RFQ Selection Summary Sheet (lives by age band) comes before the employee list.
+    // The census summary is the first page, then the Data Sheet.
     expect(preview.sheets.map((sheet: { name: string }) => sheet.name)).toEqual([
-      'GHI Data Sheet',
       'Census Summary',
+      'GHI Data Sheet',
       'Rates for lives',
       'Claims History',
-      'Annexure - Members',
       'RFQ Selection Summary',
+      'Annexure - Members',
+    ]);
+    // The family definition with its size: employee, spouse, 3 children and parents or in-laws.
+    expect(dataSheetOf(preview).rows).toContainEqual([
+      'Family definition',
+      '1+6: Employee, spouse, up to 3 children, parents or in-laws',
     ]);
     // The RFQ asks for the rates for adding or deleting lives: an empty chart in the case's age
     // bands and sums insured.
@@ -1328,6 +1396,10 @@ describe('quotes and QCR (G6)', () => {
       .expect(200);
     expect(approved.body.status).toBe('APPROVED');
     expect(approved.body.decision.by).toBe('Test User');
+    // No client approval step: the approved QCR's recommended insurer is taken at once.
+    expect((await getCase()).stage).toBe('FINAL_QCR');
+    const final = (await request(app).get(c('/final-qcr')).set(bearer(manager)).expect(200)).body;
+    expect(final.accepted.quote.insurerId).toBe(insurers[1]);
   });
 
   it('downloads the QCR and mails it only to the client’s contacts', async () => {
@@ -1339,10 +1411,40 @@ describe('quotes and QCR (G6)', () => {
     const sheet = (await readWorkbook(xlsx.body as Buffer)).getWorksheet('QCR')!;
     const texts: string[] = [];
     sheet.eachRow((row) => row.eachCell((cell) => texts.push(cell.text)));
-    expect(texts.join('|')).toMatch(
-      /Bima Health Insurance, Mumbai \(quote v2\) — lowest — recommended/,
+    // The insurer as named, without its quote version; no internal approval text.
+    expect(texts).toContain('Bima Health Insurance, Mumbai — lowest — recommended');
+    expect(texts.join('|')).not.toMatch(/quote v\d|QCR v\d|Approved|Not yet approved/);
+    // The family definition: Self, Spouse, Dependent (employee, spouse, up to 3 children, parents
+    // or in-laws on this case's Data Sheet).
+    // A merged cell is read once per column it spans: each text once.
+    const cells = texts.filter((text, index) => text !== texts[index - 1]);
+    // The reference sits in the top-right corner, not on a row of its own.
+    expect(cells[0]).toMatch(/^Reference: GHI-\d{4}-\d{4}$/);
+    expect(sheet.getRow(1).getCell(1).alignment?.horizontal).toBe('right');
+    expect(cells).not.toContain('Reference');
+    // The census summary gives the lives by age band before the list by relationship.
+    const summaryTexts: string[] = [];
+    (await readWorkbook(xlsx.body as Buffer))
+      .getWorksheet('Census Summary')!
+      .eachRow((row) => summaryTexts.push(row.getCell(1).text));
+    expect(summaryTexts.indexOf('Lives by age')).toBeLessThan(
+      summaryTexts.indexOf('Lives by relationship'),
     );
-    expect(texts).toContain('30% (deviation)');
+    const family = cells.indexOf('Family definition');
+    expect(cells.slice(family, family + 7)).toEqual([
+      'Family definition',
+      'Self',
+      'Covered',
+      'Spouse',
+      'Covered',
+      'Dependent',
+      'Children (up to 3); Parents or in-laws',
+    ]);
+    // The values as offered, without deviation markers or counts.
+    expect(texts).toContain('30%');
+    expect(texts.join('|')).not.toMatch(
+      /\(deviation\)|\(missing\)|\(better\)|Deviations \/ missing/,
+    );
     // Each insurer's rates for adding or deleting lives, as it gave them.
     const rates = (await readWorkbook(xlsx.body as Buffer)).getWorksheet('Rates for lives')!;
     const rateTexts: string[] = [];
@@ -1544,6 +1646,34 @@ describe('final QCR, payment, placement slip and policy (G7)', () => {
       outstanding: '0.00',
       settled: true,
     });
+    expect((await getCase()).stage).toBe('PLACEMENT_SLIP');
+  });
+
+  it('corrects the final premium after payment, with the reason, and checks the payments again', async () => {
+    const revise = (basePremium: string, note: string | null) =>
+      request(app)
+        .post(c('/final-qcr'))
+        .set(bearer(manager))
+        .send({
+          basePremium,
+          terms: terms({ corporateBufferAmount: '1200000' }),
+          otherTerms: 'Wellness programme included',
+          note,
+          attachmentIds: [],
+        });
+    const missing = await revise('120000', null).expect(400);
+    expect(missing.body.details).toEqual([
+      expect.objectContaining({
+        path: 'note',
+        message: 'Premium has been received: say why the final premium changed',
+      }),
+    ]);
+    // Raised: the premium received no longer covers it, so the case goes back to Payment.
+    const raised = await revise('120000', 'Two more employees added before issue').expect(200);
+    expect(raised.body.current).toMatchObject({ basePremium: '120000.00' });
+    expect((await getCase()).stage).toBe('PAYMENT');
+    // Back to what was paid: covered again.
+    await revise('108000', 'Additions withdrawn').expect(200);
     expect((await getCase()).stage).toBe('PLACEMENT_SLIP');
   });
 
