@@ -144,6 +144,26 @@ export async function recordFinalQcr(
       { location: 'body', path: 'basePremium', message: 'Enter a premium above 0' },
     ]);
   }
+  // Each other option's final premium: an option of the case, never the chosen one (that is the
+  // premium above), and above 0 when given.
+  const caseOptions = ghiQuoteOptions(doc.requirements);
+  const optionIssues = input.optionPremiums.flatMap((item, index) => {
+    const path = `optionPremiums.${index}`;
+    if (!caseOptions.some((info) => info.option === item.option))
+      return [{ location: 'body' as const, path, message: 'The case has no such option' }];
+    if (item.option === accepted.option)
+      return [
+        {
+          location: 'body' as const,
+          path,
+          message: 'The chosen option’s premium is the base premium',
+        },
+      ];
+    if (item.basePremium !== null && new Decimal(item.basePremium).lessThanOrEqualTo(0))
+      return [{ location: 'body' as const, path, message: 'Enter a premium above 0' }];
+    return [];
+  });
+  if (optionIssues.length > 0) throw validationError(optionIssues);
   const attachmentIds = await assertCaseFiles(
     doc._id,
     input.attachmentIds,
@@ -152,6 +172,15 @@ export async function recordFinalQcr(
   );
   const gstRatePercent = new Decimal(doc.gstRatePercent.toString()).toFixed();
   const premium = premiumOf(input.basePremium, gstRatePercent);
+  // Every option's final premium (the chosen one's is what the payments cover).
+  const finalOptions =
+    caseOptions.length > 1
+      ? caseOptions.map((info) => {
+          if (info.option === accepted.option) return premium;
+          const given = input.optionPremiums.find((item) => item.option === info.option);
+          return given?.basePremium ? premiumOf(given.basePremium, gstRatePercent) : null;
+        })
+      : undefined;
   const actorId = new Types.ObjectId(actor.id);
   const insurerId = accepted.quote.insurerId;
   const insurerName = (await insurerNames([insurerId])).get(insurerId.toHexString()) ?? 'Insurer';
@@ -174,6 +203,7 @@ export async function recordFinalQcr(
           gstRatePercent: toDecimal128(gstRatePercent),
           gst: toDecimal128(premium.gst),
           totalPremium: toDecimal128(premium.totalPremium),
+          finalOptions,
           terms: input.terms,
           otherTerms: input.otherTerms,
           validUntil: null,
@@ -231,6 +261,7 @@ export async function recordFinalQcr(
         qcrVersion: accepted.qcr.version,
         version: quote.version,
         ...premium,
+        ...(finalOptions ? { options: finalOptions } : {}),
         terms: input.terms,
         note: input.note,
       },

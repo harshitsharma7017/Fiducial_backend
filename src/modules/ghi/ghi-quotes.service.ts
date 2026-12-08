@@ -23,7 +23,12 @@ import {
 } from './ghi-common.ts';
 import { GhiCaseModel, type GhiCaseDoc } from './ghi-case.model.ts';
 import { assertCaseFiles, fileNames } from './ghi-files.service.ts';
-import { deviationsOf, premiumOf, quoteOptionPremiums } from './ghi-quote-calc.ts';
+import {
+  deviationsOf,
+  finalOptionPremiums,
+  premiumOf,
+  quoteOptionPremiums,
+} from './ghi-quote-calc.ts';
 import { gmcFamilyCover } from './products/gmc.ts';
 import { GhiQuoteModel, type GhiQuoteDoc } from './ghi-workflow.model.ts';
 
@@ -57,7 +62,10 @@ export function toQuote(
     gst: str(doc.gst),
     totalPremium: str(doc.totalPremium),
     // Final agreed terms hold one premium, for the option the client chose.
-    options: doc.kind === 'QUOTE' ? quoteOptionPremiums(doc, caseDoc.requirements) : [],
+    options:
+      doc.kind === 'QUOTE'
+        ? quoteOptionPremiums(doc, caseDoc.requirements)
+        : finalOptionPremiums(doc, caseDoc.requirements),
     terms: doc.terms,
     lifeRates: doc.lifeRates ?? null,
     otherTerms: doc.otherTerms,

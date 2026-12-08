@@ -556,7 +556,25 @@ export type GhiQcrListResponse = z.infer<typeof GhiQcrListResponseSchema>;
 // Final QCR, payment, placement and policy (G7)
 
 export const RecordGhiFinalQcrRequestSchema = z.strictObject({
+  /** The premium before GST of the option the client chose: what the payments must cover. */
   basePremium: GhiAmountSchema,
+  /**
+   * The final premiums before GST of the case's other options, each once; blank or left out:
+   * not quoted. The chosen option's is `basePremium`.
+   */
+  optionPremiums: z
+    .array(
+      z.strictObject({
+        option: OptionNumberSchema,
+        basePremium: blankAsNull(GhiAmountSchema),
+      }),
+    )
+    .max(MAX_GHI_QUOTE_OPTIONS)
+    .refine(
+      (items) => new Set(items.map((item) => item.option)).size === items.length,
+      'Each option once',
+    )
+    .default([]),
   terms: GhiQuoteTermsInputSchema,
   otherTerms: OptionalText(4000),
   /** What changed from the accepted quote, if anything. */

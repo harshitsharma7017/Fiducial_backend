@@ -17,6 +17,7 @@ import {
   GHI_WAIVERS,
   GHI_WAIVER_LABELS,
   benefitAnswerText,
+  customBenefitText,
   benefitAsked,
   formatDate,
   hasNoBuffer,
@@ -238,12 +239,7 @@ function benefitRows(requirements: GhiCaseRecord['requirements']): SheetRow[] {
     }
   }
   for (const benefit of requirements.customBenefits ?? []) {
-    rows.push(
-      label(
-        benefit.name,
-        `${benefitAnswerText(benefit.answer)}${benefit.note ? ` (${benefit.note})` : ''}`,
-      ),
-    );
+    rows.push(label(benefit.name, customBenefitText(benefit)));
   }
   return rows;
 }

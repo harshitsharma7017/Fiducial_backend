@@ -209,12 +209,35 @@ export function benefitAnswerText(answer: GhiBenefitAnswer | undefined): string 
 
 /** Benefits or waivers of the case's own, besides the standard ones. */
 export const MAX_GHI_CUSTOM_BENEFITS = 30;
+/** How a benefit of the case's own is answered: yes or no like the standard ones, or in words. */
+export const GHI_CUSTOM_BENEFIT_KINDS = ['YES_NO', 'INPUT'] as const;
+export type GhiCustomBenefitKind = (typeof GHI_CUSTOM_BENEFIT_KINDS)[number];
+export const GHI_CUSTOM_BENEFIT_KIND_LABELS: Record<GhiCustomBenefitKind, string> = {
+  YES_NO: 'Yes / No',
+  INPUT: 'Input',
+};
 export const GhiCustomBenefitSchema = z.strictObject({
   name: z.string().trim().min(1, 'Name the benefit').max(200, 'This is too long'),
-  /** Yes, no, waived off, or not opted (null). */
+  /** Benefits saved before the kinds existed are yes/no. */
+  kind: z.enum(GHI_CUSTOM_BENEFIT_KINDS).default('YES_NO'),
+  /** Yes/no kind: yes, no, waived off, or not opted (null). */
   answer: GhiBenefitAnswerSchema,
+  /** Input kind: what is asked, as typed (e.g. "Up to ₹25,000 per eye"); null: not stated. */
+  value: blankAsNull(z.string().trim().max(500, 'This is too long')).default(null),
   note: blankAsNull(z.string().trim().max(500, 'This is too long')),
 });
+
+/** A benefit of the case's own in words, as the documents print it. */
+export function customBenefitText(benefit: {
+  kind?: GhiCustomBenefitKind;
+  answer: GhiBenefitAnswer;
+  value?: string | null;
+  note: string | null;
+}): string {
+  const asked =
+    benefit.kind === 'INPUT' ? (benefit.value ?? 'Not stated') : benefitAnswerText(benefit.answer);
+  return `${asked}${benefit.note ? ` (${benefit.note})` : ''}`;
+}
 export type GhiCustomBenefit = z.infer<typeof GhiCustomBenefitSchema>;
 
 /**

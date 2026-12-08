@@ -8,6 +8,7 @@ import { ageBandOf, summarizeCensus, type SummaryMember } from './census-summary
 import {
   compareTerms,
   deviationsOf,
+  finalOptionPremiums,
   lowestByOption,
   lowestTotals,
   premiumOf,
@@ -433,5 +434,26 @@ describe('benefit answers: yes, no, waived off, not opted', () => {
     expect(row('waivers.twoYearExclusions')).toMatchObject({ requested: 'Yes', kind: 'MATCH' });
     // Waived off asks for no initial waiting period at all.
     expect(row('waitingPeriods.initialDays')).toMatchObject({ requested: '0 days' });
+  });
+});
+
+describe('final premium for each option', () => {
+  const requirements = { quoteOptions: [{ sumInsured: '300000' }, { sumInsured: '500000' }] };
+
+  it('reads each option’s final premium, null where not quoted', () => {
+    const chosen = premiumOf('120000', '18');
+    const options = finalOptionPremiums(
+      { finalOptions: [premiumOf('100000', '18'), chosen, null] },
+      requirements,
+    );
+    expect(options.map((item) => [item.label, item.sumInsured, item.totalPremium])).toEqual([
+      ['Option 1', null, '118000.00'],
+      ['Option 2', '300000', '141600.00'],
+      ['Option 3', '500000', null],
+    ]);
+  });
+
+  it('has none for final terms recorded before each option was kept', () => {
+    expect(finalOptionPremiums({}, requirements)).toEqual([]);
   });
 });

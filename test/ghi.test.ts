@@ -445,6 +445,14 @@ describe('group health case (G1, G2)', () => {
         customBenefits: [
           { name: 'Lasik covered', answer: true, note: 'Above 7 dioptres' },
           { name: 'Domiciliary treatment', answer: null, note: '' },
+          // An input one: what is asked, in words.
+          {
+            name: 'Lasik limit',
+            kind: 'INPUT',
+            answer: null,
+            value: 'Up to ₹25,000 per eye',
+            note: null,
+          },
         ],
       })
       .expect(200);
@@ -453,9 +461,23 @@ describe('group health case (G1, G2)', () => {
     expect(kept.maternity).toMatchObject({ covered: null, normalLimit: null, cesareanLimit: null });
     expect(kept.waivers.initialWaitingPeriod).toBeNull();
     expect(kept.removedBenefits).toEqual(['maternity', 'initialWaitingPeriod']);
+    // Saved without a kind: yes/no.
     expect(kept.customBenefits).toEqual([
-      { name: 'Lasik covered', answer: true, note: 'Above 7 dioptres' },
-      { name: 'Domiciliary treatment', answer: null, note: null },
+      {
+        name: 'Lasik covered',
+        kind: 'YES_NO',
+        answer: true,
+        value: null,
+        note: 'Above 7 dioptres',
+      },
+      { name: 'Domiciliary treatment', kind: 'YES_NO', answer: null, value: null, note: null },
+      {
+        name: 'Lasik limit',
+        kind: 'INPUT',
+        answer: null,
+        value: 'Up to ₹25,000 per eye',
+        note: null,
+      },
     ]);
     expect(saved.body.missing).not.toContain('Maternity: covered or not');
     expect(saved.body.missing).not.toContain('30-day initial waiting period waived');
@@ -472,6 +494,7 @@ describe('group health case (G1, G2)', () => {
     ).body.sheets.find(isDataSheet).rows;
     expect(all).toContainEqual(['Lasik covered', 'Yes (Above 7 dioptres)']);
     expect(all).toContainEqual(['Domiciliary treatment', 'Not opted']);
+    expect(all).toContainEqual(['Lasik limit', 'Up to ₹25,000 per eye']);
     // An own benefit cannot take a standard one's name.
     const clash = await request(app)
       .put(c('/requirements'))
@@ -1535,6 +1558,25 @@ describe('final QCR, payment, placement slip and policy (G7)', () => {
       current: null,
       history: [],
     });
+    // Other options' premiums: only options of the case, never the chosen one.
+    for (const [option, message] of [
+      [2, 'The case has no such option'],
+      [1, 'The chosen option’s premium is the base premium'],
+    ] as const) {
+      const refused = await request(app)
+        .post(c('/final-qcr'))
+        .set(bearer(manager))
+        .send({
+          basePremium: '108000',
+          optionPremiums: [{ option, basePremium: '120000' }],
+          terms: terms(),
+          otherTerms: null,
+          note: null,
+          attachmentIds: [],
+        })
+        .expect(400);
+      expect(refused.body.details[0]).toMatchObject({ path: 'optionPremiums.0', message });
+    }
     const final = await request(app)
       .post(c('/final-qcr'))
       .set(bearer(manager))

@@ -336,6 +336,26 @@ export function quoteOptionPremiums(
   });
 }
 
+/**
+ * Final agreed terms' premium for each option of the case, as recorded; none for finals recorded
+ * before each option's premium was kept.
+ */
+export function finalOptionPremiums(
+  quote: { finalOptions?: ReadonlyArray<Premium | null> | undefined },
+  requirements: { quoteOptions?: readonly { sumInsured: string }[] | undefined },
+): GhiQuoteOptionPremium[] {
+  if (!quote.finalOptions) return [];
+  return ghiQuoteOptions(requirements).map((info) => {
+    const premium = quote.finalOptions?.[info.option - 1] ?? null;
+    return {
+      ...info,
+      basePremium: premium?.basePremium ?? null,
+      gst: premium?.gst ?? null,
+      totalPremium: premium?.totalPremium ?? null,
+    };
+  });
+}
+
 /** For each option, the indexes of the quotes with its lowest total (among those that quoted it). */
 export function lowestByOption(premiums: ReturnType<typeof quoteOptionPremiums>[]): Set<number>[] {
   const count = premiums[0]?.length ?? 0;
