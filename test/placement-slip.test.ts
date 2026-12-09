@@ -309,19 +309,22 @@ beforeAll(async () => {
 });
 
 describe('Placement slip', () => {
-  it('waits for the client approval', async () => {
+  it('takes the approved QCR’s recommended insurer and option, with no client approval step', async () => {
     const before = await slip();
     expect(before).toMatchObject({
       status: 'DRAFT',
-      accepted: null,
-      sections: [],
-      blocked: 'Record the quote the client accepted on the Client approval tab first.',
+      blocked: null,
+      accepted: {
+        insurerId: A(),
+        option: 'P1',
+        confirmedBy: 'QCR recommendation',
+        withTerrorism: true,
+      },
     });
-    await request(app)
-      .put(`/api/v1/proposals/${caseId}/placement-slip`)
-      .set(bearer(manager))
-      .send({ remarks: 'Too early' })
-      .expect(409);
+    expect(before.sections.map((section: { code: string }) => section.code)).toEqual([
+      'FIRE',
+      'MONEY',
+    ]);
   });
 
   it('is built from the quote accepted, approved as seen, and mailed to that insurer', async () => {

@@ -1,4 +1,6 @@
 import type { ExistingOcrReader } from './existing-ocr-reader.ts';
+import { dataSheetWorkbook } from './data-sheet-export.ts';
+import { ClientModel } from '../clients/client.model.ts';
 import {
   CreateProposalRequestSchema,
   DataSheetImportQuerySchema,
@@ -171,6 +173,28 @@ export function createProposalsRouter(options: {
         res.json(await updateDataSheet(params.id, body, actorOf(req)));
       },
     ),
+  );
+
+  // The Data Sheet as Excel in the client's layout, filled with the case's figures: sent to the
+  // client to update, and imported back with the Data Sheet import.
+  router.get(
+    '/:id/data-sheet/download',
+    requirePermission('property.view'),
+    route({ params: ProposalIdParamsSchema }, async ({ params }, _req, res) => {
+      const record = await getProposal(params.id);
+      const client = await ClientModel.findById(record.client.id, {
+        address: 1,
+        natureOfBusiness: 1,
+      }).lean();
+      const file = await dataSheetWorkbook(record, {
+        address: client?.address ?? { line1: '', city: '', state: '', pincode: '' },
+        natureOfBusiness: client?.natureOfBusiness ?? null,
+      });
+      res.setHeader('Content-Type', XLSX_CONTENT_TYPE);
+      res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(file.data);
+    }),
   );
 
   router.post(
@@ -451,6 +475,23 @@ documentRoute({
   responses: {
     200: { description: 'The proposal', ...json(ProposalRecordSchema) },
     ...errorResponses(400, 401, 403, 404, 409),
+  },
+});
+
+documentRoute({
+  method: 'get',
+  path: '/api/v1/proposals/{id}/data-sheet/download',
+  tags: ['Proposals'],
+  summary: 'Download the Data Sheet as Excel, in the client’s layout',
+  description:
+    'Needs property.view. One sheet per risk location (the other sections on the first), then the Annexure, filled with the case’s figures, for the client to update; the same file is read back by the Data Sheet import.',
+  request: { params: ProposalIdParamsSchema },
+  responses: {
+    200: {
+      description: 'The workbook',
+      content: { [XLSX_CONTENT_TYPE]: { schema: z.string() } },
+    },
+    ...errorResponses(401, 403, 404),
   },
 });
 

@@ -1,5 +1,6 @@
 import {
   AddonFavouritesSchema,
+  ClientAadhaarSchema,
   ClientIdParamsSchema,
   ClientListQuerySchema,
   ClientListResponseSchema,
@@ -24,6 +25,7 @@ import {
   createClient,
   createClientLocation,
   getClient,
+  revealClientAadhaar,
   listClientLocations,
   listClients,
   updateClient,
@@ -63,6 +65,16 @@ export function createClientsRouter(options: { jwtSecret: string }): Router {
     view,
     route({ params: ClientIdParamsSchema }, async ({ params }, _req, res) => {
       res.json(await getClient(params.id));
+    }),
+  );
+
+  // The full Aadhaar number: Admins only (users.update), and every view is audited.
+  router.get(
+    '/:id/aadhaar',
+    requirePermission('users.update'),
+    route({ params: ClientIdParamsSchema }, async ({ params }, req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(await revealClientAadhaar(params.id, actorOf(req)));
     }),
   );
 
@@ -167,6 +179,23 @@ documentRoute({
       content: { 'application/json': { schema: ClientSchema } },
     },
     ...errorResponses(400, 401, 403, 409),
+  },
+});
+
+documentRoute({
+  method: 'get',
+  path: '/api/v1/clients/{id}/aadhaar',
+  tags: ['Clients'],
+  summary: 'Reveal a client’s full Aadhaar number',
+  description:
+    'Needs users.update (Admins). Every other response shows the number masked (XXXX-XXXX-1234). Each view is audited.',
+  request: { params: ClientIdParamsSchema },
+  responses: {
+    200: {
+      description: 'The Aadhaar number, or null when none is recorded',
+      content: { 'application/json': { schema: ClientAadhaarSchema } },
+    },
+    ...errorResponses(400, 401, 403, 404),
   },
 });
 

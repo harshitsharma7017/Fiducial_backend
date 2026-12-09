@@ -129,6 +129,11 @@ export interface GhiQuoteDoc {
    * (decimal strings), or null where the insurer did not quote that option. Missing before then.
    */
   optionPremiums?: Array<{ basePremium: string; gst: string; totalPremium: string } | null>;
+  /**
+   * Final agreed terms only: every option's final premium (index = option - 1), null where not
+   * quoted. The chosen option's is also the premium above. Missing on finals recorded before.
+   */
+  finalOptions?: Array<{ basePremium: string; gst: string; totalPremium: string } | null>;
   terms: GhiQuoteTermsInput;
   /**
    * GMC: the insurer's rates for adding or deleting lives (validated by GhiLifeRatesSchema before
@@ -160,6 +165,7 @@ const ghiQuoteSchema = new Schema<GhiQuoteDoc>(
     gst: { type: Schema.Types.Decimal128, default: null },
     totalPremium: { type: Schema.Types.Decimal128, default: null },
     optionPremiums: { type: [Schema.Types.Mixed], default: undefined },
+    finalOptions: { type: [Schema.Types.Mixed], default: undefined },
     // Validated by GhiQuoteTermsInputSchema before every write.
     terms: { type: Schema.Types.Mixed, required: true },
     statedRate: { type: String, default: undefined },

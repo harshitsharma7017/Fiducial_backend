@@ -16,6 +16,7 @@ import {
 } from '../../shared/index.ts';
 import { Types, mongo, type QueryFilter } from 'mongoose';
 import { withTransaction } from '../../lib/db.ts';
+import { decryptField, encryptField } from '../../lib/field-crypto.ts';
 import { AppError, conflict, notFound, validationError } from '../../lib/errors.ts';
 import { escapeRegExp, sortKey } from '../../lib/text.ts';
 import { writeAudit } from '../audit/audit.service.ts';
@@ -144,6 +145,35 @@ export async function getClient(id: string): Promise<Client> {
 }
 
 /** A new client record, as both the screen and the import save it. */
+/** The KYC fields as kept: the PAN as given; the Aadhaar number encrypted, with its last 4. */
+function kycFields(input: { pan?: string | null; aadhaar?: string | null }) {
+  return {
+    pan: input.pan ?? null,
+    aadhaarCipher: input.aadhaar ? encryptField(input.aadhaar) : null,
+    aadhaarLast4: input.aadhaar ? input.aadhaar.slice(-4) : null,
+  };
+}
+
+/** The client's full Aadhaar number, for those allowed to see it; the view is audited. */
+export async function revealClientAadhaar(
+  id: string,
+  actor: Actor,
+): Promise<{ aadhaar: string | null }> {
+  const doc = await ClientModel.findById(id, { aadhaarCipher: 1 }).lean();
+  if (!doc) throw clientNotFound();
+  const aadhaar = doc.aadhaarCipher ? decryptField(doc.aadhaarCipher) : null;
+  await writeAudit({
+    userId: actor.id,
+    action: AUDIT_ACTIONS.CLIENT_KYC_VIEWED,
+    entity: AUDIT_ENTITIES.CLIENT,
+    entityId: id,
+    before: null,
+    after: { field: 'aadhaar' },
+    requestId: actor.requestId,
+  });
+  return { aadhaar };
+}
+
 export function newClientFields(
   input: CreateClientRequest,
   occupancy: OccupancyRef | null,
@@ -158,6 +188,7 @@ export function newClientFields(
     contacts: input.contacts,
     natureOfBusiness: input.natureOfBusiness ?? null,
     occupancy,
+    ...kycFields(input),
     createdBy: userId,
     updatedBy: userId,
   };
@@ -245,6 +276,12 @@ export async function updateClient(
       if (changes.address !== undefined) set.address = changes.address;
       if (changes.contacts !== undefined) set.contacts = changes.contacts;
       if (changes.natureOfBusiness !== undefined) set.natureOfBusiness = changes.natureOfBusiness;
+      if (changes.pan !== undefined) set.pan = changes.pan;
+      if (changes.aadhaar !== undefined) {
+        const { aadhaarCipher, aadhaarLast4 } = kycFields({ aadhaar: changes.aadhaar });
+        set.aadhaarCipher = aadhaarCipher;
+        set.aadhaarLast4 = aadhaarLast4;
+      }
       if (occupancy !== undefined) set.occupancy = occupancy;
 
       const after = await ClientModel.findByIdAndUpdate(

@@ -53,7 +53,7 @@ import {
 import { letterheadOf } from '../documents/sheet-pdf.ts';
 import type { ClientDoc } from '../clients/client.model.ts';
 import { BURGLARY_CONTENTS_LABEL, burglaryContentsLines } from './burglary-breakdown.ts';
-import { filled, type RfqMasters } from './rfq-workbook.ts';
+import { filled, locationsTotal, type RfqMasters } from './rfq-workbook.ts';
 
 // The RFQ in the client's own template (R-3): the uploaded workbook is filled in place, so its
 // sheets, merged cells, formulas, print areas and logo stay as the client made them. Every place
@@ -822,7 +822,15 @@ export function fillSchedule(sheet: ExcelJS.Worksheet, context: FillContext) {
     'Insured Name': client.name,
     'Insured GST No': client.gstin ?? '',
     'Communication Address': address,
-    'Risk Location': locations.join('\n'),
+    // With several locations, the total of all of them under their lines.
+    'Risk Location': [
+      ...locations,
+      ...(locations.length > 1
+        ? [
+            `Total Fire sum insured, all locations: ₹${formatIndianNumber(locationsTotal(record), 0)}`,
+          ]
+        : []),
+    ].join('\n'),
     'Policy Period': period,
     'Nature of business': client.natureOfBusiness ?? '—',
     Occupancy: client.occupancy
@@ -838,7 +846,7 @@ export function fillSchedule(sheet: ExcelJS.Worksheet, context: FillContext) {
     }
     setValue(sheet, row, 2, values[label]);
     if (label === 'Risk Location' && locations.length > 1) {
-      sheet.getRow(row).height = Math.max(15, 15 * locations.length);
+      sheet.getRow(row).height = Math.max(15, 15 * (locations.length + 1));
     }
   }
   // The RFQ and the QCR name the existing insurance company, on a row under the policy period.

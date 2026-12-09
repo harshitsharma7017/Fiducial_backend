@@ -343,6 +343,9 @@ describe('a case’s age bands and the selection summary (N4, N7)', () => {
     ).expect(200);
     const workbook = await readWorkbook(xlsx.body as Buffer);
     const sheet = workbook.getWorksheet('RFQ Selection Summary')!;
+    // The case reference in the top-right corner, not in the table.
+    expect(sheet.getCell('A1').text).toMatch(/^Reference: /);
+    expect(sheet.getCell('A1').alignment?.horizontal).toBe('right');
     const cells: string[] = [];
     sheet.eachRow((row) => row.eachCell((cell) => cells.push(cell.text)));
     expect(cells).toEqual(
@@ -354,6 +357,7 @@ describe('a case’s age bands and the selection summary (N4, N7)', () => {
         'Example: 0–35, 36–45, 46–50 (revision 1)',
       ]),
     );
+    expect(cells).not.toContain('Case reference');
     const pdf = await binary(
       request(app)
         .get(gpa.path('/rfq/selection-summary/document?format=pdf'))

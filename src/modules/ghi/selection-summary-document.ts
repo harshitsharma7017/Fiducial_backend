@@ -10,6 +10,7 @@ import {
 } from '../../shared/index.ts';
 import {
   money,
+  referenceRow,
   type DocumentModel,
   type SheetCell,
   type SheetModel,
@@ -38,12 +39,13 @@ export function selectionSummarySheet(response: RfqSelectionSummaryResponse): Sh
   const section = (title: string): SheetRow => ({ cells: [title], style: 'section' });
 
   const rows: SheetRow[] = [
+    // The case reference sits in the top-right corner, not in the table.
+    referenceRow(header.reference),
     {
       cells: pad([`RFQ SELECTION SUMMARY — ${EB_PRODUCT_NAMES[header.product].toUpperCase()}`]),
       style: 'title',
     },
     label('Company', header.company),
-    label('Case reference', header.reference),
     label('Product', `${header.product} (${header.productName})`),
     label('Type of case', header.caseType),
     label('Policy period', header.policyPeriod),

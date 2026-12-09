@@ -177,7 +177,8 @@ async function load(
     .slice(0, 32);
 
   const missing: string[] = [];
-  if (!accepted) missing.push('Record the quote the client accepted (Client approval tab).');
+  if (!accepted)
+    missing.push('Get the QCR approved with a recommended insurer and option (QCR tab).');
   if (!template) {
     missing.push('Upload the client’s Placement Slip format (Masters → Document templates).');
   }
@@ -247,7 +248,7 @@ async function load(
         ? 'This case is closed.'
         : accepted
           ? null
-          : 'Record the quote the client accepted on the Client approval tab first.',
+          : 'Get the QCR approved with a recommended insurer and option first (QCR tab).',
   };
   return { record, slip, doc };
 }
@@ -465,7 +466,7 @@ export async function placementSlipFile(
   if (!loaded.slip.accepted) {
     throw conflict(
       ERROR_CODES.PLACEMENT_SLIP_INCOMPLETE,
-      'Record the quote the client accepted first.',
+      'Get the QCR approved with a recommended insurer and option first.',
       {
         missing: loaded.slip.missing,
       },
@@ -530,7 +531,10 @@ export async function sendPlacementSlip(
   }
   const accepted = slip.accepted;
   if (!accepted)
-    throw conflict(ERROR_CODES.CONFLICT, 'Record the quote the client accepted first.');
+    throw conflict(
+      ERROR_CODES.CONFLICT,
+      'Get the QCR approved with a recommended insurer and option first.',
+    );
   const file = await fileOf(loaded, input.format, deps.defaultGstRatePercent);
   if (!fitsAttachmentLimit(file.data.length)) {
     throw unprocessable(

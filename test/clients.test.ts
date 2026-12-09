@@ -1,6 +1,7 @@
 import { gstinCheckCharacter } from '../src/shared/index.ts';
 import request from 'supertest';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { ClientModel } from '../src/modules/clients/client.model.ts';
 import { AuditLogModel } from '../src/modules/audit/audit.model.ts';
 import { bearer, createTestApp, tokenFor, useTestDatabase } from './helpers/app.ts';
 import { seedMasters } from './helpers/masters.ts';
@@ -179,6 +180,57 @@ describe('client master (M-1)', () => {
       'address.state',
       'contacts.0.email',
     ]);
+  });
+
+  it('keeps the PAN and the Aadhaar number, the Aadhaar encrypted and shown masked', async () => {
+    // Wrong formats and a wrong check digit are refused.
+    const bad = await request(app)
+      .post('/api/v1/clients')
+      .set(bearer(managerToken))
+      .send(newClient({ pan: 'ABCD1234F', aadhaar: '2341 2341 2345' }))
+      .expect(400);
+    expect(bad.body.details.map((issue: { path: string }) => issue.path)).toEqual(
+      expect.arrayContaining(['pan', 'aadhaar']),
+    );
+    const created = await request(app)
+      .post('/api/v1/clients')
+      .set(bearer(managerToken))
+      .send(newClient({ pan: 'abcde1234f', aadhaar: '2341 2341 2346' }))
+      .expect(201);
+    expect(created.body).toMatchObject({ pan: 'ABCDE1234F', aadhaarMasked: 'XXXX-XXXX-2346' });
+    expect(JSON.stringify(created.body)).not.toContain('234123412346');
+    // Stored encrypted; the audit log has it masked only.
+    const stored = await ClientModel.findById(created.body.id).lean();
+    expect(stored?.aadhaarCipher).toMatch(/^v1:/);
+    expect(stored?.aadhaarCipher).not.toContain('234123412346');
+    const audit = await AuditLogModel.findOne({ entityId: created.body.id }).lean();
+    expect(JSON.stringify(audit)).not.toContain('234123412346');
+    // Only Admins can reveal it, and the view is audited.
+    await request(app)
+      .get(`/api/v1/clients/${created.body.id}/aadhaar`)
+      .set(bearer(managerToken))
+      .expect(403);
+    const revealed = await request(app)
+      .get(`/api/v1/clients/${created.body.id}/aadhaar`)
+      .set(bearer(adminToken))
+      .expect(200);
+    expect(revealed.body).toEqual({ aadhaar: '234123412346' });
+    expect(
+      await AuditLogModel.exists({ action: 'CLIENT_KYC_VIEWED', entityId: created.body.id }),
+    ).toBeTruthy();
+    // An update that leaves them out keeps them; blank clears the Aadhaar number.
+    const kept = await request(app)
+      .patch(`/api/v1/clients/${created.body.id}`)
+      .set(bearer(managerToken))
+      .send({ name: 'Renamed for KYC' })
+      .expect(200);
+    expect(kept.body).toMatchObject({ pan: 'ABCDE1234F', aadhaarMasked: 'XXXX-XXXX-2346' });
+    const cleared = await request(app)
+      .patch(`/api/v1/clients/${created.body.id}`)
+      .set(bearer(managerToken))
+      .send({ aadhaar: '' })
+      .expect(200);
+    expect(cleared.body.aadhaarMasked).toBeNull();
   });
 
   it('accepts a client without occupancy or nature of business, to be completed later', async () => {

@@ -33,6 +33,12 @@ export interface ClientDoc {
   natureOfBusiness: string | null;
   /** The occupancy as it was in the active master when chosen; null until known. */
   occupancy: OccupancyRefDoc | null;
+  /** KYC: the PAN, or null. */
+  pan: string | null;
+  /** KYC: the Aadhaar number, encrypted (field-crypto); never sent to the browser as is. */
+  aadhaarCipher: string | null;
+  /** The Aadhaar number's last 4 digits, for showing it masked. */
+  aadhaarLast4: string | null;
   createdBy: Types.ObjectId | null;
   updatedBy: Types.ObjectId | null;
   createdAt: Date;
@@ -79,6 +85,9 @@ const clientSchema = new Schema<ClientDoc>(
     contacts: { type: [contactSchema], default: [] },
     natureOfBusiness: { type: String, default: null, maxlength: 300 },
     occupancy: { type: occupancyRefSchema, default: null },
+    pan: { type: String, default: null, match: /^[A-Z]{5}\d{4}[A-Z]$/ },
+    aadhaarCipher: { type: String, default: null },
+    aadhaarLast4: { type: String, default: null, match: /^\d{4}$/ },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   },

@@ -387,7 +387,9 @@ describe('the QCR (client review, 27 Oct 2026)', () => {
     const workbook = await workbookOf(`/api/v1/proposals/${caseId}/qcr/document?format=xlsx`);
     const premium = workbook.getWorksheet('premium details')!;
     const policy = rowOf(premium, 'Policy Name:');
-    expect(premium.getCell(policy, 2).value).toBe('Bharat Laghu Udyam Suraksha (BLUS)');
+    expect(premium.getCell(policy, 2).value).toBe(
+      'Property Insurance (Bharat Laghu Udyam Suraksha (BLUS))',
+    );
     // Client review, 28 Oct 2026: boxed like the client's formats, every line bold, headings in
     // white on navy.
     expect(premium.getCell(policy, 1).border.top?.style).toBe('thin');
@@ -420,7 +422,9 @@ describe('the QCR (client review, 27 Oct 2026)', () => {
     await upload('QCR', CLIENT_QCR);
     const workbook = await workbookOf(`/api/v1/proposals/${caseId}/qcr/document?format=xlsx`);
     const premium = workbook.getWorksheet('premium details')!;
-    expect(premium.getCell('A4').value).toBe('Policy Name: Bharat Laghu Udyam Suraksha (BLUS)');
+    expect(premium.getCell('A4').value).toBe(
+      'Policy Name: Property Insurance (Bharat Laghu Udyam Suraksha (BLUS))',
+    );
     const caption = rowsOf(premium, 4).find((line) =>
       line.text.startsWith('Quote Option 3: For Proposed Sum Insured Option 3'),
     );

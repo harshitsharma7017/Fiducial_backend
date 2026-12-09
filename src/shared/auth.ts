@@ -30,6 +30,25 @@ export const LoginRequestSchema = z.strictObject({
 });
 export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 
+/** Forgotten password: a 6-digit code by mail, valid this long, with this many tries. */
+export const PASSWORD_RESET_CODE_MINUTES = 10;
+export const PASSWORD_RESET_MAX_ATTEMPTS = 5;
+export const PASSWORD_RESET_CODE_INVALID_MESSAGE =
+  'The code is wrong or has expired. Ask for a new one.';
+
+export const ForgotPasswordRequestSchema = z.strictObject({ email: EmailSchema });
+export type ForgotPasswordRequest = z.infer<typeof ForgotPasswordRequestSchema>;
+
+export const ResetPasswordRequestSchema = z.strictObject({
+  email: EmailSchema,
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Enter the 6-digit code from the mail'),
+  password: PasswordSchema,
+});
+export type ResetPasswordRequest = z.infer<typeof ResetPasswordRequestSchema>;
+
 export const UserSchema = z.object({
   id: ObjectIdSchema,
   email: z.string(),

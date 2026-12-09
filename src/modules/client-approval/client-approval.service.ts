@@ -178,9 +178,35 @@ export async function getClientApproval(
       latest,
     );
   }
+  const choices = await choicesOf(id, qcr, defaultGstRatePercent);
+  // No client approval step: once the QCR is approved, its recommended insurer and option are
+  // what is placed. An approval recorded before the step was removed still counts.
+  if (!approval && qcr.approval?.current) {
+    const recommended = choices.find((choice) => choice.recommended);
+    if (recommended) {
+      approval = {
+        insurerId: recommended.insurerId,
+        company: recommended.company,
+        branch: recommended.branch,
+        option: recommended.option,
+        quoteId: recommended.quoteId,
+        version: recommended.version,
+        // Fire with terrorism unless the quote has only one figure.
+        withTerrorism: recommended.withoutTerrorism ? true : null,
+        premium: recommended.withTerrorism,
+        acceptedOn: qcr.approval.at.slice(0, 10),
+        confirmedBy: 'QCR recommendation',
+        note: null,
+        files: [],
+        recordedAt: qcr.approval.at,
+        recordedBy: qcr.approval.by,
+        quoteCurrent: true,
+      };
+    }
+  }
   return {
     approval,
-    choices: await choicesOf(id, qcr, defaultGstRatePercent),
+    choices,
     files,
     contacts: (client?.contacts ?? []).map((contact) => contact.name),
     blocked: blockedReason(record, qcr),

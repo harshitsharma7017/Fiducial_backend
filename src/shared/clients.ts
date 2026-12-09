@@ -29,6 +29,62 @@ export const SearchTextSchema = z.string().trim().max(100, 'Search text is too l
 
 // Client master (M-1): the insured, as the Data Sheet names it.
 
+/** The PAN: 5 letters, 4 digits, a letter (for example ABCDE1234F). */
+export const PanSchema = z
+  .string()
+  .trim()
+  .transform((value) => value.replace(/\s/g, '').toUpperCase())
+  .pipe(
+    z.string().regex(/^[A-Z]{5}\d{4}[A-Z]$/, 'Enter the PAN as 5 letters, 4 digits and a letter'),
+  );
+
+// Verhoeff's tables: the Aadhaar number's last digit checks the other eleven.
+const VERHOEFF_D = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
+  [2, 3, 4, 0, 1, 7, 8, 9, 5, 6],
+  [3, 4, 0, 1, 2, 8, 9, 5, 6, 7],
+  [4, 0, 1, 2, 3, 9, 5, 6, 7, 8],
+  [5, 9, 8, 7, 6, 0, 4, 3, 2, 1],
+  [6, 5, 9, 8, 7, 1, 0, 4, 3, 2],
+  [7, 6, 5, 9, 8, 2, 1, 0, 4, 3],
+  [8, 7, 6, 5, 9, 3, 2, 1, 0, 4],
+  [9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+];
+const VERHOEFF_P = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  [1, 5, 7, 6, 2, 8, 3, 0, 9, 4],
+  [5, 8, 0, 3, 7, 9, 6, 1, 4, 2],
+  [8, 9, 1, 6, 0, 4, 3, 5, 2, 7],
+  [9, 4, 5, 3, 1, 2, 6, 8, 7, 0],
+  [4, 2, 8, 6, 5, 7, 3, 9, 0, 1],
+  [2, 7, 9, 3, 8, 0, 6, 4, 1, 5],
+  [7, 0, 4, 6, 9, 1, 3, 2, 5, 8],
+];
+/** True when the number's Verhoeff check digit is right. */
+export function verhoeffValid(digits: string): boolean {
+  let check = 0;
+  [...digits].reverse().forEach((digit, index) => {
+    check = VERHOEFF_D[check]![VERHOEFF_P[index % 8]![Number(digit)]!]!;
+  });
+  return check === 0;
+}
+
+/** The Aadhaar number: 12 digits (spaces or hyphens allowed), not starting 0 or 1, check digit right. */
+export const AadhaarSchema = z
+  .string()
+  .trim()
+  .transform((value) => value.replace(/[\s-]/g, ''))
+  .pipe(
+    z
+      .string()
+      .regex(/^[2-9]\d{11}$/, 'Enter the 12-digit Aadhaar number')
+      .refine(verhoeffValid, 'This is not a valid Aadhaar number: check the digits'),
+  );
+
+/** An Aadhaar number as shown: only its last 4 digits. */
+export const maskAadhaar = (last4: string) => `XXXX-XXXX-${last4}`;
+
 export const CreateClientRequestSchema = z.strictObject({
   /** "Name of the Insured" on the Data Sheet. */
   name: z.string().trim().min(1, 'Enter the insured name').max(200, 'Name is too long'),
@@ -49,6 +105,13 @@ export const CreateClientRequestSchema = z.strictObject({
    * proposal cannot be started for the client until it is recorded.
    */
   occupancyCode: blankAsNull(TacCodeSchema).optional(),
+  /** KYC: the client's PAN. Optional; left out of an update, it stays as it is. */
+  pan: blankAsNull(PanSchema).optional(),
+  /**
+   * KYC: the client's Aadhaar number. Kept encrypted and only ever shown masked (last 4 digits);
+   * left out of an update, it stays as it is; blank clears it.
+   */
+  aadhaar: blankAsNull(AadhaarSchema).optional(),
 });
 export type CreateClientRequest = z.infer<typeof CreateClientRequestSchema>;
 /** What a form holds before parsing: blank optional fields are "". */
@@ -69,6 +132,9 @@ export const ClientSchema = z.object({
   contacts: z.array(ContactSchema),
   natureOfBusiness: z.string().nullable(),
   occupancy: OccupancyRefSchema.nullable(),
+  pan: z.string().nullable(),
+  /** The Aadhaar number masked (XXXX-XXXX-1234); the full number only through its reveal. */
+  aadhaarMasked: z.string().nullable(),
   locationCount: z.number().int(),
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
@@ -143,3 +209,6 @@ export const ClientLocationParamsSchema = z.strictObject({
   id: ObjectIdSchema,
   locationId: ObjectIdSchema,
 });
+
+/** GET /clients/{id}/aadhaar: the full Aadhaar number, for those allowed to see it (audited). */
+export const ClientAadhaarSchema = z.object({ aadhaar: z.string().nullable() });

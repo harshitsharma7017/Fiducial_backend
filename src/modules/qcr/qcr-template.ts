@@ -1,4 +1,3 @@
-import { renewalWord } from '../../shared/case-types.ts';
 import {
   QUOTE_OPTION_LABELS,
   formatDate,
@@ -33,7 +32,6 @@ import {
   PREMIUM_ROWS,
   SHEETS,
   amount,
-  dayBefore,
   documentNotes,
   fillAddonSheets,
   fillAnnexure,
@@ -50,15 +48,8 @@ import { quotedOptions } from './qcr-workbook.ts';
 
 // The QCR in the client's own template (QC-4, QC-5): "premium details" becomes the comparison —
 // the existing policy and up to five insurers per option, net, GST and total as formulas with
-// their values, the lowest total marked — followed by the payment, recommendation and remarks;
+// their values — followed by the payment, recommendation and remarks;
 // the schedule, annexure, risk details and add-on sheets are filled as on the RFQ.
-
-// A stronger green than the template's own light-green cells, so the lowest total stands out.
-const LOWEST_FILL: ExcelJS.Fill = {
-  type: 'pattern',
-  pattern: 'solid',
-  fgColor: { argb: 'FF92D050' },
-};
 
 /** Checks that a workbook is a QCR template the engine can fill. */
 export function checkQcrTemplate(workbook: ExcelJS.Workbook): TemplateCheck {
@@ -139,16 +130,13 @@ function fillPremiumComparison(
   const year = policyYear(start);
   const previous = policyYear(`${Number(start.slice(0, 4)) - 1}`);
   const rate = Number(qcr.gstRatePercent) / 100;
-  const expiry =
-    record.existingPolicy?.periodEnd ?? (record.policyStart ? dayBefore(record.policyStart) : null);
 
   setValue(
     sheet,
     1,
     1,
-    renewal
-      ? `PREMIUM COMPARISON FOR THE ${renewalWord(record.type)} OF ${year}`
-      : `PREMIUM COMPARISON FOR NEW BUSINESS ${year}`,
+    // The heading by the kind of policy (client, Dec 2026).
+    renewal ? 'Premium Comparison – For Renewal Policy' : 'Premium Comparison – For New Policy',
   );
   const insuredRow = findRow(sheet, 'Insured Name', { prefix: true });
   if (insuredRow) setValue(sheet, insuredRow, 1, `Insured Name: ${record.client.name}`);
@@ -158,16 +146,21 @@ function fillPremiumComparison(
       sheet,
       expiryRow,
       1,
-      renewal
-        ? `Policy Expiry Date: ${expiry ? formatDate(expiry) : ''}`
-        : `Policy Start Date: ${record.policyStart ? formatDate(record.policyStart) : 'From the date of payment'}`,
+      // The policy period, start to expiry (client, Dec 2026).
+      `Policy Period: ${
+        record.policyStart && record.policyEnd
+          ? `${formatDate(record.policyStart)} to ${formatDate(record.policyEnd)}`
+          : record.policyStart
+            ? `From ${formatDate(record.policyStart)}, for 1 year`
+            : 'For 1 year from the date of payment'
+      }`,
     );
   }
   // The policy's name on the first page, under the dates (client review, 27 Oct 2026).
   const nameAfter = expiryRow ?? insuredRow;
   // Then the existing policy's insurer and number (client review).
   const heading = [
-    ...(record.product ? [`Policy Name: ${record.product.name}`] : []),
+    `Policy Name: ${record.product ? `Property Insurance (${record.product.name})` : 'Property Insurance'}`,
     ...(record.existing ? [`Existing Insurer: ${record.existing.insurer}`] : []),
     ...(record.existing?.policyNumber
       ? [`Existing Policy No: ${record.existing.policyNumber}`]
@@ -238,6 +231,15 @@ function fillPremiumComparison(
       highlightHeading(sheet, row, printColumns(sheet));
     }
     const sumColumn = findColumn(sheet, namesRow, 'Sum Insured') ?? quoteColumn;
+    // The sum insured column named by the option (client, Dec 2026).
+    setValue(
+      sheet,
+      namesRow,
+      sumColumn,
+      plan.option === 'EXISTING'
+        ? 'Existing Sum Insured'
+        : `Proposed Sum Insured (Option ${plan.option.slice(1)})`,
+    );
     const existingSum = findColumn(sheet, top + 2, 'Sum Insured') ?? existingColumn;
     const existingPremium = existingSum + 1;
     // Left out: the existing policy's sum insured and premium (client review: each option
@@ -255,22 +257,13 @@ function fillPremiumComparison(
     );
     insurerColumns.forEach((column, position) => {
       const insurer = qcr.insurers[position];
-      const quote = quotes[position];
-      setValue(
-        sheet,
-        namesRow,
-        column,
-        insurer
-          ? `${insurer.company}, ${insurer.branch}${quote?.lowest ? '\n(lowest total)' : ''}`
-          : null,
-      );
+      setValue(sheet, namesRow, column, insurer ? `${insurer.company}, ${insurer.branch}` : null);
       // B3: long insurer names wrap within their column so they are not clipped in the PDF; the
       // lowest column is also tinted and bold.
       if (insurer) {
         const cell = sheet.getCell(namesRow, column);
         restyle(cell, {
-          ...(quote?.lowest ? { fill: LOWEST_FILL } : {}),
-          font: { ...cell.font, bold: quote?.lowest ?? false },
+          font: { ...cell.font, bold: false },
           alignment: { ...cell.alignment, wrapText: true, vertical: 'top' },
         });
       }
@@ -312,13 +305,11 @@ function fillPremiumComparison(
     const columns: {
       column: number;
       totals: { net: string; gst: string; total: string } | null;
-      lowest: boolean;
     }[] = insurerColumns.map((column, position) => ({
       column,
       totals: quotes[position]?.totals ?? null,
-      lowest: quotes[position]?.lowest ?? false,
     }));
-    for (const { column, totals, lowest } of columns) {
+    for (const { column, totals } of columns) {
       const letter = sheet.getColumn(column).letter;
       if (!totals) {
         for (const row of [netRow, gstRow, totalRow]) sheet.getCell(row, column).value = null;
@@ -327,10 +318,6 @@ function fillPremiumComparison(
       formula(sheet, netRow, column, `SUM(${letter}${first}:${letter}${last})`, totals.net);
       formula(sheet, gstRow, column, `ROUND(${letter}${netRow}*${rate},2)`, totals.gst);
       formula(sheet, totalRow, column, `SUM(${letter}${netRow}:${letter}${gstRow})`, totals.total);
-      if (lowest) {
-        const cell = sheet.getCell(totalRow, column);
-        restyle(cell, { fill: LOWEST_FILL, font: { ...cell.font, bold: true } });
-      }
     }
   });
 

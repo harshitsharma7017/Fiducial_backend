@@ -381,9 +381,11 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
       const val = existingLinesMap[k];
       return val !== null && val !== undefined && val !== '' ? [val] : [];
     });
+    // Burglary on a basis: its Existing is last year's Fire contents (as the Data Sheet shows it),
+    // else last year's Burglary sum insured.
     const derivedExisting =
-      last?.sumInsured ??
       (fromContents ? existingFireContentsStr : null) ??
+      last?.sumInsured ??
       (existingSumFromLines.length > 0
         ? existingSumFromLines.reduce((tot, v) => tot.plus(v), new Decimal(0)).toFixed()
         : null);

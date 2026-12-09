@@ -142,6 +142,19 @@ export const GHI_ROOM_RENT_KIND_LABELS: Record<GhiRoomRentKind, string> = {
   FIXED_AMOUNT: '₹ per day',
 };
 
+/** Why a case has no corporate buffer (its amount blank or zero). */
+export const GHI_NO_BUFFER_REASONS = ['NOT_APPLICABLE', 'NOT_COVERED', 'NOT_OPTED'] as const;
+export type GhiNoBufferReason = (typeof GHI_NO_BUFFER_REASONS)[number];
+export const GHI_NO_BUFFER_LABELS: Record<GhiNoBufferReason, string> = {
+  NOT_APPLICABLE: 'Not applicable',
+  NOT_COVERED: 'Not covered',
+  NOT_OPTED: 'Not opted',
+};
+/** True when the corporate buffer amount is blank or zero: there is no buffer. */
+export function hasNoBuffer(amount: string | null): boolean {
+  return amount === null || /^0+$/.test(amount);
+}
+
 /** The waiting-period waivers asked for (G2) and offered (G6). */
 export const GHI_WAIVERS = [
   'initialWaitingPeriod',
@@ -176,14 +189,55 @@ export const GHI_BENEFIT_LABELS: Record<GhiBenefit, string> = {
   preExistingDiseases: 'Pre-existing diseases covered',
   ...GHI_WAIVER_LABELS,
 };
+/**
+ * How the Data Sheet answers a benefit or waiver: yes, no, waived off, or not opted (null). Asked of
+ * the insurers, waived off counts as yes.
+ */
+export const GhiBenefitAnswerSchema = z.union([z.boolean(), z.literal('WAIVED_OFF')]).nullable();
+export type GhiBenefitAnswer = z.infer<typeof GhiBenefitAnswerSchema>;
+/** The answer as asked of the insurers: waived off is yes. */
+export function benefitAsked(answer: GhiBenefitAnswer | undefined): boolean | null {
+  return answer === 'WAIVED_OFF' ? true : (answer ?? null);
+}
+/** The answer in words, as the documents print it. */
+export function benefitAnswerText(answer: GhiBenefitAnswer | undefined): string {
+  if (answer === 'WAIVED_OFF') return 'Waived off';
+  if (answer === true) return 'Yes';
+  if (answer === false) return 'No';
+  return 'Not opted';
+}
+
 /** Benefits or waivers of the case's own, besides the standard ones. */
 export const MAX_GHI_CUSTOM_BENEFITS = 30;
+/** How a benefit of the case's own is answered: yes or no like the standard ones, or in words. */
+export const GHI_CUSTOM_BENEFIT_KINDS = ['YES_NO', 'INPUT'] as const;
+export type GhiCustomBenefitKind = (typeof GHI_CUSTOM_BENEFIT_KINDS)[number];
+export const GHI_CUSTOM_BENEFIT_KIND_LABELS: Record<GhiCustomBenefitKind, string> = {
+  YES_NO: 'Yes / No',
+  INPUT: 'Input',
+};
 export const GhiCustomBenefitSchema = z.strictObject({
   name: z.string().trim().min(1, 'Name the benefit').max(200, 'This is too long'),
-  /** Yes, no, or not stated (null). */
-  answer: z.boolean().nullable(),
+  /** Benefits saved before the kinds existed are yes/no. */
+  kind: z.enum(GHI_CUSTOM_BENEFIT_KINDS).default('YES_NO'),
+  /** Yes/no kind: yes, no, waived off, or not opted (null). */
+  answer: GhiBenefitAnswerSchema,
+  /** Input kind: what is asked, as typed (e.g. "Up to ₹25,000 per eye"); null: not stated. */
+  value: blankAsNull(z.string().trim().max(500, 'This is too long')).default(null),
   note: blankAsNull(z.string().trim().max(500, 'This is too long')),
 });
+
+/** A benefit of the case's own in words, as the documents print it. */
+export function customBenefitText(benefit: {
+  kind?: GhiCustomBenefitKind;
+  answer: GhiBenefitAnswer;
+  value?: string | null;
+  note: string | null;
+}): string {
+  const asked =
+    benefit.kind === 'INPUT' ? (benefit.value ?? 'Not stated') : benefitAnswerText(benefit.answer);
+  return `${asked}${benefit.note ? ` (${benefit.note})` : ''}`;
+}
 export type GhiCustomBenefit = z.infer<typeof GhiCustomBenefitSchema>;
 
 /**
@@ -299,21 +353,22 @@ export const GhiRequirementsInputSchema = z
         'Each option once',
       )
       .default([]),
+    // Each benefit and waiver: yes, no, waived off, or not opted (null).
     maternity: z.strictObject({
-      covered: z.boolean().nullable(),
+      covered: GhiBenefitAnswerSchema,
       normalLimit: OptionalRupees,
       cesareanLimit: OptionalRupees,
-      newbornCovered: z.boolean().nullable(),
-      nineMonthWaiver: z.boolean().nullable(),
+      newbornCovered: GhiBenefitAnswerSchema,
+      nineMonthWaiver: GhiBenefitAnswerSchema,
     }),
     preExistingDiseases: z.strictObject({
-      covered: z.boolean().nullable(),
+      covered: GhiBenefitAnswerSchema,
       note: OptionalText(500),
     }),
     waivers: z.strictObject(
-      Object.fromEntries(GHI_WAIVERS.map((key) => [key, z.boolean().nullable()])) as Record<
+      Object.fromEntries(GHI_WAIVERS.map((key) => [key, GhiBenefitAnswerSchema])) as Record<
         GhiWaiver,
-        z.ZodNullable<z.ZodBoolean>
+        typeof GhiBenefitAnswerSchema
       >,
     ),
     roomRent: z.strictObject({
@@ -327,6 +382,8 @@ export const GhiRequirementsInputSchema = z
       amount: OptionalRupees,
       perFamilyLimit: OptionalRupees,
       note: OptionalText(500),
+      /** With no buffer (amount blank or zero): why, as the documents print it. */
+      noBuffer: z.enum(GHI_NO_BUFFER_REASONS).nullable().default(null),
     }),
     claims: z
       .array(GhiClaimYearInputSchema)
@@ -394,6 +451,13 @@ export const GhiRequirementsInputSchema = z
         }
       }
     }
+    if (input.corporateBuffer.noBuffer !== null && !hasNoBuffer(input.corporateBuffer.amount)) {
+      context.addIssue({
+        code: 'custom',
+        path: ['corporateBuffer', 'noBuffer'],
+        message: 'A buffer amount is entered: leave this blank',
+      });
+    }
     if (input.maternity.covered === false) {
       for (const key of ['normalLimit', 'cesareanLimit'] as const) {
         if (input.maternity[key] !== null) {
@@ -443,7 +507,7 @@ export function emptyGhiRequirements(): GhiRequirementsInput {
     },
     roomRent: { kind: null, normal: null, icu: null },
     parentsCoPayPercent: null,
-    corporateBuffer: { amount: null, perFamilyLimit: null, note: null },
+    corporateBuffer: { amount: null, perFamilyLimit: null, note: null, noBuffer: null },
     claims: [],
     ageLimits: { employee: noLimit, spouse: noLimit, child: noLimit, parent: noLimit },
     ageReferenceDate: null,
@@ -774,3 +838,24 @@ export const CompanyDetailsImportSchema = z.object({
   file: GhiFileSchema,
 });
 export type CompanyDetailsImport = z.infer<typeof CompanyDetailsImportSchema>;
+
+// Previous years' premium and claims from Excel (the GMC Data Sheet): a template with one row per
+// policy year, filled with what the case holds; the import reads the rows back and checks each
+// with the Data Sheet's rules. Nothing is saved here: the rows go to the form, to be saved there.
+export const CLAIMS_SHEET = 'Previous years';
+export const CLAIMS_COLUMNS = [
+  { key: 'policyYear', label: 'Policy year (e.g. 2025-26)' },
+  { key: 'insurer', label: 'Insurer' },
+  { key: 'livesCovered', label: 'Lives covered' },
+  { key: 'premium', label: 'Premium (₹)' },
+  { key: 'claimsPaid', label: 'Claims paid (₹)' },
+  { key: 'claimsOutstanding', label: 'Claims outstanding (₹)' },
+  { key: 'claimCount', label: 'Number of claims' },
+] as const;
+export const ClaimsImportSchema = z.object({
+  /** The valid rows, at most GHI_CLAIM_YEARS, in the workbook's order. */
+  claims: z.array(GhiClaimYearInputSchema),
+  /** Rows not taken, with the Excel row number and why. */
+  issues: z.array(z.object({ row: z.number().int(), message: z.string() })),
+});
+export type ClaimsImport = z.infer<typeof ClaimsImportSchema>;

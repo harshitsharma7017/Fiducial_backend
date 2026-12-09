@@ -417,11 +417,32 @@ describe('QC-4, QC-5: the export', () => {
       .flatMap((row) => (Array.isArray(row) ? [[row[1], row[2]]] : []));
     expect(pairs).toContainEqual(['Existing Insurer:', 'Example General Insurance, Fort']);
     expect(pairs).toContainEqual(['Existing Policy No:', 'EGI/FIRE/2025/0042']);
+    // First page (client, Dec 2026): the heading by the kind of policy, the policy period and
+    // name, and the sums insured in a centred block at the right.
+    const texts = premium
+      .getSheetValues()
+      .flatMap((row) => (Array.isArray(row) ? row.filter((cell) => typeof cell === 'string') : []));
+    expect(texts).toContain('Premium Comparison – For Renewal Policy');
+    expect(pairs.find((pair) => pair[0] === 'Policy Period:')?.[1]).toMatch(/ to /);
+    expect(pairs.find((pair) => pair[0] === 'Policy Name:')?.[1]).toMatch(/^Property Insurance/);
+    expect(texts).toEqual(
+      expect.arrayContaining(['Sum Insured', 'Existing Sum Insured', expect.stringMatching(/^₹/)]),
+    );
+    expect(texts).toContain('Proposed Sum Insured (Option 1)');
+    let block: ExcelJS.Cell | undefined;
+    premium.eachRow((row) =>
+      row.eachCell((cell) => {
+        if (cell.value === 'Sum Insured') block = cell;
+      }),
+    );
+    expect(block?.alignment.horizontal).toBe('center');
+    expect(Number(block?.col)).toBeGreaterThan(2);
+    expect(JSON.stringify(premium.getSheetValues())).not.toContain('lowest');
     expect(premium.getRow(start + 1).values).toEqual([
       undefined,
       'Coverage Section',
-      'Sum insured',
-      'Test General, Fort (lowest total)',
+      'Proposed Sum Insured (Option 1)',
+      'Test General, Fort',
       'Test General, Andheri',
     ]);
     expect(labels.some((text) => text.startsWith('Differs'))).toBe(false);
@@ -464,35 +485,38 @@ describe('QC-4, QC-5: the export', () => {
     );
 
     const premium = filled.getWorksheet('premium details')!;
-    expect(premium.getCell('A1').value).toBe('PREMIUM COMPARISON FOR THE RENEWAL OF 2026-27');
-    // Option 2 block (Proposed Option 1): A lowest, B second.
-    expect(premium.getCell('E30').value).toBe('Test General, Fort\n(lowest total)');
-    expect(premium.getCell('F30').value).toBe('Test General, Andheri');
-    expect(premium.getCell('D33').value).toBe(60000000);
-    expect([premium.getCell('E33').value, premium.getCell('F33').value]).toEqual([100000, 110000]);
-    expect(premium.getCell('E47').value).toMatchObject({ formula: 'SUM(E33:E46)', result: 101500 });
-    expect(premium.getCell('E48').value).toMatchObject({
-      formula: 'ROUND(E47*0.18,2)',
+    expect(premium.getCell('A1').value).toBe('Premium Comparison – For Renewal Policy');
+    // Option 2 block (Proposed Option 1): no lowest marked; the sum insured column named.
+    expect(premium.getCell('E31').value).toBe('Test General, Fort');
+    expect(premium.getCell('D31').value).toBe('Proposed Sum Insured (Option 1)');
+    expect(premium.getCell('F31').value).toBe('Test General, Andheri');
+    expect(premium.getCell('D34').value).toBe(60000000);
+    expect([premium.getCell('E34').value, premium.getCell('F34').value]).toEqual([100000, 110000]);
+    expect(premium.getCell('E48').value).toMatchObject({ formula: 'SUM(E34:E47)', result: 101500 });
+    expect(premium.getCell('E49').value).toMatchObject({
+      formula: 'ROUND(E48*0.18,2)',
       result: 18270,
     });
-    expect(premium.getCell('E49').value).toMatchObject({ result: 119770 });
+    expect(premium.getCell('E50').value).toMatchObject({ result: 119770 });
     // The existing insurer and policy number under the dates; the existing policy's sum insured
     // and premium columns are left out, with no figures in them.
-    expect(premium.getCell('A4').value).toBe('Existing Insurer: Example General Insurance, Fort');
-    expect(premium.getCell('A5').value).toBe('Existing Policy No: EGI/FIRE/2025/0042');
+    expect(premium.getCell('A3').value).toMatch(/^Policy Period: /);
+    expect(premium.getCell('A4').value).toBe('Policy Name: Property Insurance');
+    expect(premium.getCell('A5').value).toBe('Existing Insurer: Example General Insurance, Fort');
+    expect(premium.getCell('A6').value).toBe('Existing Policy No: EGI/FIRE/2025/0042');
     expect(['B', 'C'].map((column) => premium.getColumn(column).hidden)).toEqual([true, true]);
-    expect(premium.getCell('C33').value).toBeNull();
+    expect(premium.getCell('C34').value).toBeNull();
     // No coverage differences under the recommendation.
     expect(JSON.stringify(premium.getSheetValues())).not.toContain('Coverage differences');
     // Option 3 has no quotes: its block is hidden.
-    expect(premium.getRow(55).hidden).toBe(true);
-    expect(premium.getCell('A73').value).toBe(
+    expect(premium.getRow(56).hidden).toBe(true);
+    expect(premium.getCell('A74').value).toBe(
       'Cheque / payment in favour of: Test General Insurance Co Ltd',
     );
-    expect(premium.getCell('A74').text).toMatch(
+    expect(premium.getCell('A75').text).toMatch(
       /^Our recommendation: Test General, Fort, Proposed – Option 1\. Lowest premium/,
     );
-    expect(premium.getCell('A75').text).toBe('Remarks: Changed');
+    expect(premium.getCell('A76').text).toBe('Remarks: Changed');
 
     const schedule = filled.getWorksheet('schedule')!;
     // The policy number row above the title is left out, and the existing insurer is a row of

@@ -118,7 +118,8 @@ export async function getCoverageConfirmation(
   // policy / cover note must already be recorded. Merely having a placement slip is not enough.
   const placed = slip.placed !== null;
   const missing: string[] = [];
-  if (!slip.accepted) missing.push('Record the quote the client accepted first.');
+  if (!slip.accepted)
+    missing.push('Get the QCR approved with a recommended insurer and option first.');
   if (!placed) {
     missing.push('Record the insurer’s policy or cover note on the Placement slip tab first.');
   }
@@ -126,7 +127,7 @@ export async function getCoverageConfirmation(
     record.stage === 'CLOSED'
       ? 'This case is closed.'
       : !slip.accepted
-        ? 'Record the quote the client accepted on the Client approval tab first.'
+        ? 'Get the QCR approved with a recommended insurer and option first (QCR tab).'
         : !placed
           ? 'Record the insurer’s policy or cover note on the Placement slip tab first.'
           : null;

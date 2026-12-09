@@ -584,6 +584,54 @@ describe('new-business proposals', () => {
     expect(schedule).toContain('Plant 1: Steel coils in the yard');
   });
 
+  it('gives each location’s sum insured and the total of all locations on the RFQ’s first page', async () => {
+    const { body: proposal } = await create(manager, [plant1, plant2]).expect(201);
+    await request(app)
+      .put(`/api/v1/proposals/${proposal.id}/data-sheet`)
+      .set(bearer(manager))
+      .send(
+        dataSheet({
+          locations: [plant1, plant2].map((locationId, index) => ({
+            locationId,
+            fire: [
+              { key: 'STOCKS', sqFt: '', ratePerSqFt: '', amount: index === 0 ? '4000' : '6000' },
+            ],
+            hypothecation: '',
+            openStock: '',
+            risk: risk(),
+          })),
+          sections: [],
+          fireOption2: [],
+        }),
+      )
+      .expect(200);
+    const response = await request(app)
+      .get(`/api/v1/proposals/${proposal.id}/rfq`)
+      .set(bearer(manager))
+      .buffer(true)
+      .parse((res, callback) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => callback(null, Buffer.concat(chunks)));
+      })
+      .expect(200);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(response.body as never);
+    const texts: string[] = [];
+    workbook
+      .getWorksheet('schedule')!
+      .eachRow((row) => row.eachCell((cell) => texts.push(cell.text)));
+    expect(
+      texts.some((text) => text.startsWith('Plant 1:') && text.endsWith('Fire sum insured ₹4,000')),
+    ).toBe(true);
+    expect(
+      texts.some((text) => text.startsWith('Plant 2:') && text.endsWith('Fire sum insured ₹6,000')),
+    ).toBe(true);
+    const at = texts.indexOf('Total Sum Insured (all locations)');
+    expect(at).toBeGreaterThan(-1);
+    expect(texts[at + 1]).toBe('₹10,000');
+  });
+
   it('prints Fire by location with Proposed Option 1 and Proposed Option 2 columns', async () => {
     const fireOf = async (
       locationIds: string[],

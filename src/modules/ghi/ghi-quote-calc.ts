@@ -1,5 +1,10 @@
 import {
+  benefitAnswerText,
+  benefitAsked,
+  GHI_NO_BUFFER_LABELS,
+  hasNoBuffer,
   type GhiBenefit,
+  type GhiNoBufferReason,
   GHI_COVERAGE_TYPE_LABELS,
   GHI_WAIVERS,
   GHI_WAIVER_LABELS,
@@ -46,6 +51,14 @@ const NOT_STATED = 'Not stated';
 const yesNo = (value: boolean | null) => (value === null ? NOT_STATED : value ? 'Yes' : 'No');
 const rupees = (value: string | null) =>
   value === null ? NOT_STATED : `₹${formatIndianNumber(value, 0)}`;
+/** The buffer asked for: the amount, or why there is none (not applicable, not covered, not opted). */
+export function corporateBufferAsked(buffer: {
+  amount: string | null;
+  noBuffer?: GhiNoBufferReason | null;
+}): string {
+  if (!hasNoBuffer(buffer.amount)) return rupees(buffer.amount);
+  return buffer.noBuffer ? GHI_NO_BUFFER_LABELS[buffer.noBuffer] : rupees(buffer.amount);
+}
 const percent = (value: string | null) =>
   value === null ? NOT_STATED : `${new Decimal(value).toFixed()}%`;
 
@@ -159,11 +172,11 @@ export function compareTerms(
   add(
     'maternity.covered',
     'Maternity',
-    yesNo(maternity.covered),
+    benefitAnswerText(maternity.covered),
     yesNo(offered.maternity.covered),
-    compareYesNo(maternity.covered, offered.maternity.covered),
+    compareYesNo(benefitAsked(maternity.covered), offered.maternity.covered),
   );
-  const maternityAsked = maternity.covered === true;
+  const maternityAsked = benefitAsked(maternity.covered) === true;
   for (const [key, label] of [
     ['normalLimit', 'Maternity limit: normal delivery'],
     ['cesareanLimit', 'Maternity limit: caesarean'],
@@ -185,46 +198,47 @@ export function compareTerms(
   add(
     'maternity.newbornCovered',
     'New-born baby covered from day 1',
-    yesNo(maternity.newbornCovered),
+    benefitAnswerText(maternity.newbornCovered),
     yesNo(offered.maternity.newbornCovered),
-    compareYesNo(maternity.newbornCovered, offered.maternity.newbornCovered),
+    compareYesNo(benefitAsked(maternity.newbornCovered), offered.maternity.newbornCovered),
   );
   add(
     'maternity.nineMonthWaiver',
     '9-month maternity waiting period waived',
-    yesNo(maternity.nineMonthWaiver),
+    benefitAnswerText(maternity.nineMonthWaiver),
     yesNo(offered.maternity.nineMonthWaiver),
-    compareYesNo(maternity.nineMonthWaiver, offered.maternity.nineMonthWaiver),
+    compareYesNo(benefitAsked(maternity.nineMonthWaiver), offered.maternity.nineMonthWaiver),
   );
   add(
     'preExistingDiseases',
     'Pre-existing diseases covered',
-    yesNo(requested.preExistingDiseases.covered),
+    benefitAnswerText(requested.preExistingDiseases.covered),
     yesNo(offered.preExistingCovered),
-    compareYesNo(requested.preExistingDiseases.covered, offered.preExistingCovered),
+    compareYesNo(benefitAsked(requested.preExistingDiseases.covered), offered.preExistingCovered),
   );
-  add(
-    'parentsCoPayPercent',
-    'Co-payment for parents',
-    parentsCovered ? percent(requested.parentsCoPayPercent) : 'Parents not covered',
-    percent(offered.parentsCoPayPercent),
-    parentsCovered
-      ? compareAtMost(requested.parentsCoPayPercent, offered.parentsCoPayPercent)
-      : 'NOT_ASKED',
-  );
+  // No co-payment row when the cover does not take parents.
+  if (parentsCovered) {
+    add(
+      'parentsCoPayPercent',
+      'Co-payment for parents',
+      percent(requested.parentsCoPayPercent),
+      percent(offered.parentsCoPayPercent),
+      compareAtMost(requested.parentsCoPayPercent, offered.parentsCoPayPercent),
+    );
+  }
   for (const waiver of GHI_WAIVERS) {
     add(
       `waivers.${waiver}`,
       GHI_WAIVER_LABELS[waiver],
-      yesNo(requested.waivers[waiver]),
+      benefitAnswerText(requested.waivers[waiver]),
       yesNo(offered.waivers[waiver]),
-      compareYesNo(requested.waivers[waiver], offered.waivers[waiver]),
+      compareYesNo(benefitAsked(requested.waivers[waiver]), offered.waivers[waiver]),
     );
     const waiting = WAITING_FOR_WAIVER[waiver];
     if (waiting) {
       const days = offered.waitingPeriods[waiting.key];
       const given = days === null ? NOT_STATED : `${days} ${waiting.unit}`;
-      const waived = requested.waivers[waiver] === true;
+      const waived = benefitAsked(requested.waivers[waiver]) === true;
       add(
         `waitingPeriods.${waiting.key}`,
         `Waiting period (${waiting.unit}): ${GHI_WAIVER_LABELS[waiver].replace(/ waived$/, '').toLowerCase()}`,
@@ -238,18 +252,20 @@ export function compareTerms(
   add(
     'waitingPeriods.maternityMonths',
     'Waiting period (months): maternity',
-    maternity.nineMonthWaiver === true ? '0 months' : NOT_STATED,
+    benefitAsked(maternity.nineMonthWaiver) === true ? '0 months' : NOT_STATED,
     maternityWaiting === null ? NOT_STATED : `${maternityWaiting} months`,
-    maternity.nineMonthWaiver === true
+    benefitAsked(maternity.nineMonthWaiver) === true
       ? compareAtMost('0', maternityWaiting === null ? null : String(maternityWaiting))
       : 'NOT_ASKED',
   );
   add(
     'corporateBuffer',
     'Corporate buffer',
-    rupees(requested.corporateBuffer.amount),
+    corporateBufferAsked(requested.corporateBuffer),
     rupees(offered.corporateBufferAmount),
-    compareAtLeast(requested.corporateBuffer.amount, offered.corporateBufferAmount),
+    hasNoBuffer(requested.corporateBuffer.amount)
+      ? 'NOT_ASKED'
+      : compareAtLeast(requested.corporateBuffer.amount, offered.corporateBufferAmount),
   );
   return rows;
 }
@@ -311,6 +327,26 @@ export function quoteOptionPremiums(
       };
     }
     const premium = quote.optionPremiums?.[info.option - 2] ?? null;
+    return {
+      ...info,
+      basePremium: premium?.basePremium ?? null,
+      gst: premium?.gst ?? null,
+      totalPremium: premium?.totalPremium ?? null,
+    };
+  });
+}
+
+/**
+ * Final agreed terms' premium for each option of the case, as recorded; none for finals recorded
+ * before each option's premium was kept.
+ */
+export function finalOptionPremiums(
+  quote: { finalOptions?: ReadonlyArray<Premium | null> | undefined },
+  requirements: { quoteOptions?: readonly { sumInsured: string }[] | undefined },
+): GhiQuoteOptionPremium[] {
+  if (!quote.finalOptions) return [];
+  return ghiQuoteOptions(requirements).map((info) => {
+    const premium = quote.finalOptions?.[info.option - 1] ?? null;
     return {
       ...info,
       basePremium: premium?.basePremium ?? null,

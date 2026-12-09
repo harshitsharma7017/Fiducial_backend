@@ -1,5 +1,7 @@
 import { continuesPolicy, renewalWord } from '../../shared/case-types.ts';
 import {
+  formatIndianNumber,
+  wholeRupees,
   ADDON_LIST_LABELS,
   BURGLARY_BASIS_LABELS,
   DEFAULT_FIRE_COVERS,
@@ -41,6 +43,7 @@ import {
   SECTION_HEADING_FILL_ARGB,
   TABLE_HEADER_FILL_ARGB,
 } from '../documents/document-theme.ts';
+import { Decimal } from '../../lib/decimal.ts';
 import { cellText, frameSheet, isCovered, restyle } from '../documents/excel-template.ts';
 
 // The RFQ in the client's layout (document 07): premium details for the insurer to fill in,
@@ -187,6 +190,15 @@ export function centreTables(sheet: ExcelJS.Worksheet, columns: number): void {
       }
     }
   }
+}
+
+/** The Fire sum insured of every location added up, to the rupee. */
+export function locationsTotal(record: ProposalRecord): string {
+  return wholeRupees(
+    record.locations
+      .reduce((total, location) => total.plus(location.fireTotal), new Decimal(0))
+      .toFixed(),
+  );
 }
 
 /** A label and its value; nothing is printed when the value is blank. */
@@ -390,12 +402,25 @@ export function schedule(
       .join(', '),
     span,
   );
+  // With several locations, each one's Fire sum insured, then the total of all of them.
+  const several = record.locations.length > 1;
   record.locations.forEach((location, index) => {
     const text = location.location
       ? `${location.location.name}: ${addressLine(location.location)}`
       : location.locationId;
-    labelled(sheet, index === 0 ? 'Risk Location' : '', text, span);
+    const total = several
+      ? ` — Fire sum insured ₹${formatIndianNumber(wholeRupees(location.fireTotal), 0)}`
+      : '';
+    labelled(sheet, index === 0 ? 'Risk Location' : '', `${text}${total}`, span);
   });
+  if (several) {
+    labelled(
+      sheet,
+      'Total Sum Insured (all locations)',
+      `₹${formatIndianNumber(locationsTotal(record), 0)}`,
+      span,
+    );
+  }
   labelled(
     sheet,
     'Policy Period',
