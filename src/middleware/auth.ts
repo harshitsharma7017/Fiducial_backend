@@ -28,8 +28,9 @@ export function authenticate(options: { jwtSecret: string }): RequestHandler {
     const token = match?.[1];
     if (!token) throw unauthenticated();
 
-    const userId = await verifyAccessToken(token, options.jwtSecret);
-    if (!userId || !Types.ObjectId.isValid(userId))
+    const verified = await verifyAccessToken(token, options.jwtSecret);
+    const userId = verified?.userId;
+    if (!verified || !userId || !Types.ObjectId.isValid(userId))
       throw unauthenticated('Your session is not valid');
 
     const user = await UserModel.findById(userId, {
@@ -37,8 +38,15 @@ export function authenticate(options: { jwtSecret: string }): RequestHandler {
       name: 1,
       roles: 1,
       active: 1,
+      passwordChangedAt: 1,
     }).lean();
     if (!user?.active) throw unauthenticated('Your session is not valid');
+    // A password reset signs out every session started before it.
+    if (
+      user.passwordChangedAt &&
+      verified.issuedAt < Math.floor(user.passwordChangedAt.getTime() / 1000)
+    )
+      throw unauthenticated('Your session is not valid');
 
     req.user = {
       id: user._id.toHexString(),

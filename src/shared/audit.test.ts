@@ -79,6 +79,8 @@ describe('audit vocabulary', () => {
       'AUTH_LOGIN_SUCCEEDED',
       'AUTH_LOGIN_FAILED',
       'AUTH_LOGOUT',
+      'AUTH_PASSWORD_RESET_REQUESTED',
+      'AUTH_PASSWORD_RESET',
     ]);
     expect(auditActionsOfKind('CREATE')).toEqual([
       'USER_CREATED',

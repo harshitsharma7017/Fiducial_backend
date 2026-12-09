@@ -25,15 +25,23 @@ export async function signAccessToken(
     .sign(encoder.encode(secret));
 }
 
-/** Returns the user id for a valid token, or null for an invalid, expired or tampered one. */
-export async function verifyAccessToken(token: string, secret: string): Promise<string | null> {
+/**
+ * The user id and issue time (seconds) of a valid token; null for an invalid, expired or
+ * tampered one.
+ */
+export async function verifyAccessToken(
+  token: string,
+  secret: string,
+): Promise<{ userId: string; issuedAt: number } | null> {
   try {
     const { payload } = await jwtVerify(token, encoder.encode(secret), {
       algorithms: [ALGORITHM],
       issuer: ISSUER,
       audience: AUDIENCE,
     });
-    return typeof payload.sub === 'string' ? payload.sub : null;
+    return typeof payload.sub === 'string' && typeof payload.iat === 'number'
+      ? { userId: payload.sub, issuedAt: payload.iat }
+      : null;
   } catch {
     return null;
   }

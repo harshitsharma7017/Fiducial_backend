@@ -78,6 +78,8 @@ describe('access policies', () => {
         'POST /current/claims — employee claim submission link; the link token is checked per request',
         'POST /current/claims/:claimNumber/documents — employee claim submission link; the link token is checked per request',
         'POST /login — sign-in',
+        'POST /forgot-password — asks for a password reset code by mail',
+        'POST /reset-password — sets a new password with a mailed reset code',
       ].sort(),
     );
   });

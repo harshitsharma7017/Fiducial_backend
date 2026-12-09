@@ -1,7 +1,7 @@
 import { INVALID_CREDENTIALS_MESSAGE } from '../src/shared/index.ts';
 import { SignJWT } from 'jose';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AuditLogModel } from '../src/modules/audit/audit.model.ts';
 import { UserModel } from '../src/modules/users/user.model.ts';
 import {
@@ -12,6 +12,7 @@ import {
   uniqueEmail,
   useTestDatabase,
 } from './helpers/app.ts';
+import { FakeTransport } from './helpers/mail.ts';
 
 useTestDatabase();
 const app = createTestApp();
@@ -198,5 +199,78 @@ describe('audit log', () => {
       AuditLogModel.updateMany({}, { $set: { action: 'USER_CREATED' } }),
     ).rejects.toThrow(/append-only/);
     await expect(AuditLogModel.deleteMany({})).rejects.toThrow(/append-only/);
+  });
+});
+
+describe('forgotten password (OTP by mail)', () => {
+  const mail = new FakeTransport();
+  const resetApp = createTestApp({}, undefined, mail);
+  const NEW_PASSWORD = 'a brand new passphrase';
+
+  /** Asks for a code and returns the one mailed (the mail goes out after the answer). */
+  async function mailedCode(email: string): Promise<string> {
+    mail.reset();
+    await request(resetApp).post('/api/v1/auth/forgot-password').send({ email }).expect(204);
+    await vi.waitFor(() => expect(mail.sent).toHaveLength(1));
+    return /\b(\d{6})\b/.exec(mail.sent[0]!.text)![1]!;
+  }
+  const reset = (email: string, code: string, password = NEW_PASSWORD) =>
+    request(resetApp).post('/api/v1/auth/reset-password').send({ email, code, password });
+
+  it('mails a code that sets a new password once, unlocks and signs out older sessions', async () => {
+    const user = await createTestUser({ roles: ['MANAGER'] });
+    const oldToken = await loginAs(resetApp, user);
+    await UserModel.updateOne({ _id: user.id }, { lockedUntil: new Date(Date.now() + 600_000) });
+    // Tokens carry whole seconds: the reset must come in a later second than the old sign-in.
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const code = await mailedCode(user.email.toUpperCase());
+    expect(mail.sent[0]!.to).toEqual([user.email]);
+
+    await reset(user.email, code).expect(204);
+    await request(resetApp).get('/api/v1/auth/me').set(bearer(oldToken)).expect(401);
+    await login(user.email, user.password).expect(401);
+    await loginAs(resetApp, { email: user.email, password: NEW_PASSWORD });
+    // A code works once.
+    await reset(user.email, code, 'yet another passphrase').expect(400);
+    const actions = await AuditLogModel.find({ entityId: user.id }).distinct('action');
+    expect(actions).toEqual(
+      expect.arrayContaining(['AUTH_PASSWORD_RESET_REQUESTED', 'AUTH_PASSWORD_RESET']),
+    );
+  });
+
+  it('refuses a wrong code, and any code after five tries', async () => {
+    const user = await createTestUser();
+    const code = await mailedCode(user.email);
+    const wrong = code === '000000' ? '111111' : '000000';
+    const refused = await reset(user.email, wrong).expect(400);
+    expect(refused.body.details).toEqual([
+      expect.objectContaining({
+        path: 'code',
+        message: expect.stringMatching(/wrong or has expired/),
+      }),
+    ]);
+    for (let tries = 2; tries <= 5; tries += 1) await reset(user.email, wrong).expect(400);
+    await reset(user.email, code).expect(400);
+    await login(user.email, user.password).expect(200);
+  });
+
+  it('answers the same for an unknown or inactive email, and mails nothing', async () => {
+    const inactive = await createTestUser({ active: false });
+    for (const email of [uniqueEmail(), inactive.email]) {
+      mail.reset();
+      await request(resetApp).post('/api/v1/auth/forgot-password').send({ email }).expect(204);
+      await reset(email, '123456').expect(400);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mail.sent).toHaveLength(0);
+  });
+
+  it('says so when mail is turned off', async () => {
+    const offApp = createTestApp({ MAIL_TRANSPORT: 'off' });
+    const response = await request(offApp)
+      .post('/api/v1/auth/forgot-password')
+      .send({ email: uniqueEmail() })
+      .expect(409);
+    expect(response.body.code).toBe('MAIL_DISABLED');
   });
 });

@@ -163,7 +163,7 @@ export function createApp({
   const jwt = { jwtSecret: config.JWT_SECRET };
   const api = express.Router();
   api.use('/health', createHealthRouter());
-  api.use('/auth', createAuthRouter(config));
+  api.use('/auth', createAuthRouter(config, transport));
   api.use('/users', createUsersRouter(jwt));
   // Database-driven roles and their permissions (docs/RBAC.md).
   api.use('/roles', createRolesRouter(jwt));

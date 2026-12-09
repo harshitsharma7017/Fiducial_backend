@@ -75,6 +75,8 @@ describe('API documentation', () => {
       [
         'GET /api/v1/health',
         'POST /api/v1/auth/login',
+        'POST /api/v1/auth/forgot-password',
+        'POST /api/v1/auth/reset-password',
         'GET /api/v1/auth/me',
         'POST /api/v1/auth/logout',
         'DELETE /api/v1/chat/conversations/{conversationId}/members/{userId}',
