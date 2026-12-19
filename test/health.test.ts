@@ -299,6 +299,17 @@ describe('API documentation', () => {
         'PUT /api/v1/wc/cases/{id}/rfq',
         'PUT /api/v1/wc/cases/{id}/placement',
         'GET /api/v1/wc/cases/{id}/documents/{kind}',
+        // Liability lines: public, product, CGL, D&O, PI, E&O, cyber & crime
+        'GET /api/v1/liability/templates/{product}',
+        'GET /api/v1/liability/owners',
+        'GET /api/v1/liability/cases',
+        'POST /api/v1/liability/cases',
+        'GET /api/v1/liability/cases/{id}',
+        'PUT /api/v1/liability/cases/{id}/data-sheet',
+        'PUT /api/v1/liability/cases/{id}/rfq',
+        'PUT /api/v1/liability/cases/{id}/quotes',
+        'PUT /api/v1/liability/cases/{id}/placement',
+        'GET /api/v1/liability/cases/{id}/documents/{kind}',
         // Employee Benefits (N1 to N3): GPA, GTLI, family plans, employees, templates
         'PUT /api/v1/ghi/cases/{id}/plan',
         'GET /api/v1/ghi/cases/{id}/census/imports/{importId}/error-report',

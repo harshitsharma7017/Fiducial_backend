@@ -72,6 +72,10 @@ export const PERMISSIONS = [
   'wc.create',
   'wc.edit',
   'wc.export',
+  'liability.view',
+  'liability.create',
+  'liability.edit',
+  'liability.export',
   'employees.view',
   'employees.update',
   'employees.view_dob',
@@ -456,6 +460,39 @@ export const PERMISSION_GROUPS: readonly PermissionGroup[] = [
         description: 'Download the WC Data Sheet, RFQ and quote comparison.',
         sensitive: true,
         requires: ['wc.view'],
+      },
+    ],
+  },
+  {
+    key: 'liability',
+    label: 'Liability',
+    description:
+      'Liability cases: Public, Product, CGL, D&O, Professional Indemnity, E&O and Cyber & Crime.',
+    permissions: [
+      {
+        key: 'liability.view',
+        label: 'View cases',
+        description: 'See liability cases: their Data Sheet, proposal form, quotes and documents.',
+      },
+      {
+        key: 'liability.create',
+        label: 'Create cases',
+        description: 'Start new liability cases.',
+        requires: ['liability.view', 'clients.view'],
+      },
+      {
+        key: 'liability.edit',
+        label: 'Edit cases',
+        description:
+          'Change liability cases: Data Sheet, limits, coverages and add-ons, exclusions, the proposal form, quotes and placement.',
+        requires: ['liability.view'],
+      },
+      {
+        key: 'liability.export',
+        label: 'Download documents',
+        description: 'Download the liability Data Sheet, RFQ, QCR and placement slip.',
+        sensitive: true,
+        requires: ['liability.view'],
       },
     ],
   },
@@ -861,6 +898,10 @@ export const LEGACY_SOURCE: Record<Permission, LegacyPermission> = {
   'wc.create': 'proposals.create',
   'wc.edit': 'proposals.edit',
   'wc.export': 'proposals.export',
+  'liability.view': 'proposals.view',
+  'liability.create': 'proposals.create',
+  'liability.edit': 'proposals.edit',
+  'liability.export': 'proposals.export',
 };
 
 /** The catalog permissions a legacy role is migrated with: exactly the access it had. */
