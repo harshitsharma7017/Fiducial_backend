@@ -13,6 +13,14 @@ export const ADDON_LISTS = [
   'GTLI',
   'WC',
   'EMPLOYEE_BENEFITS',
+  // The liability lines (Dec 2026), one list each: covers offered on a case beside its format's.
+  'PUBLIC_LIABILITY',
+  'PRODUCT_LIABILITY',
+  'CGL',
+  'D_AND_O',
+  'PROFESSIONAL_INDEMNITY',
+  'E_AND_O',
+  'CYBER_CRIME',
 ] as const;
 
 export type AddonList = (typeof ADDON_LISTS)[number];
@@ -27,6 +35,13 @@ export const ADDON_LIST_LABELS: Record<AddonList, string> = {
   GTLI: 'GTLI',
   WC: 'WC',
   EMPLOYEE_BENEFITS: 'Employee Benefits',
+  PUBLIC_LIABILITY: 'Public Liability',
+  PRODUCT_LIABILITY: 'Product Liability',
+  CGL: 'CGL',
+  D_AND_O: 'D&O',
+  PROFESSIONAL_INDEMNITY: 'Professional Indemnity',
+  E_AND_O: 'E&O',
+  CYBER_CRIME: 'Cyber & Crime',
 };
 
 /** The add-on list the Employee Benefits cases (GMC, GPA, GTLI) choose their covers from. */

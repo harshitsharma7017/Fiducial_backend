@@ -63,6 +63,12 @@ export const AUDIT_ACTIONS = {
   WC_RFQ_SENT: 'WC_RFQ_SENT',
   WC_PLACEMENT_SAVED: 'WC_PLACEMENT_SAVED',
   WC_DOCUMENT_DOWNLOADED: 'WC_DOCUMENT_DOWNLOADED',
+  LIABILITY_CASE_CREATED: 'LIABILITY_CASE_CREATED',
+  LIABILITY_CASE_UPDATED: 'LIABILITY_CASE_UPDATED',
+  LIABILITY_QUOTES_SAVED: 'LIABILITY_QUOTES_SAVED',
+  LIABILITY_RFQ_SENT: 'LIABILITY_RFQ_SENT',
+  LIABILITY_PLACEMENT_SAVED: 'LIABILITY_PLACEMENT_SAVED',
+  LIABILITY_DOCUMENT_DOWNLOADED: 'LIABILITY_DOCUMENT_DOWNLOADED',
   QCR_IMPORT_READ: 'QCR_IMPORT_READ',
   QCR_IMPORT_CREATED: 'QCR_IMPORT_CREATED',
   QCR_IMPORT_DISCARDED: 'QCR_IMPORT_DISCARDED',
@@ -285,6 +291,8 @@ export const AUDIT_ENTITIES = {
   CHAT_GROUP: 'chat_group',
   /** A workmen compensation case. */
   WC_CASE: 'wc_case',
+  /** A liability case (Public, Product, CGL, D&O, PI, E&O, Cyber & Crime). */
+  LIABILITY_CASE: 'liability_case',
   /** A QCR uploaded to create a renewal from (entity id: the import's id). */
   QCR_IMPORT: 'qcr_import',
 } as const;
@@ -358,6 +366,12 @@ export const AUDIT_ACTION_KINDS: Record<AuditAction, AuditKind> = {
   WC_RFQ_SENT: 'SEND',
   WC_PLACEMENT_SAVED: 'EDIT',
   WC_DOCUMENT_DOWNLOADED: 'EXPORT',
+  LIABILITY_CASE_CREATED: 'CREATE',
+  LIABILITY_CASE_UPDATED: 'EDIT',
+  LIABILITY_QUOTES_SAVED: 'EDIT',
+  LIABILITY_RFQ_SENT: 'SEND',
+  LIABILITY_PLACEMENT_SAVED: 'EDIT',
+  LIABILITY_DOCUMENT_DOWNLOADED: 'EXPORT',
   QCR_IMPORT_READ: 'CREATE',
   QCR_IMPORT_CREATED: 'CREATE',
   QCR_IMPORT_DISCARDED: 'EDIT',
@@ -582,6 +596,12 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   WC_RFQ_SENT: 'Workmen compensation RFQ insurers recorded',
   WC_PLACEMENT_SAVED: 'Workmen compensation placement recorded',
   WC_DOCUMENT_DOWNLOADED: 'Workmen compensation document downloaded',
+  LIABILITY_CASE_CREATED: 'Liability case created',
+  LIABILITY_CASE_UPDATED: 'Liability Data Sheet saved',
+  LIABILITY_QUOTES_SAVED: 'Liability quotes saved',
+  LIABILITY_RFQ_SENT: 'Liability RFQ insurers recorded',
+  LIABILITY_PLACEMENT_SAVED: 'Liability placement recorded',
+  LIABILITY_DOCUMENT_DOWNLOADED: 'Liability document downloaded',
   QCR_IMPORT_READ: 'QCR uploaded and read',
   QCR_IMPORT_CREATED: 'Renewal created from a QCR',
   QCR_IMPORT_DISCARDED: 'QCR import discarded',
@@ -792,6 +812,7 @@ export const AUDIT_ENTITY_LABELS: Record<AuditEntity, string> = {
   renewal: 'Renewal analysis',
   chat_group: 'Chat group',
   wc_case: 'Workmen compensation case',
+  liability_case: 'Liability case',
   qcr_import: 'QCR import',
 };
 

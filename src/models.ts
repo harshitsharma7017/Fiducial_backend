@@ -63,6 +63,7 @@ import { RfqStateModel, RfqVersionModel } from './modules/rfq/rfq.model.ts';
 import { QuoteAttachmentModel, QuoteModel } from './modules/quotes/quote.model.ts';
 import { RoleModel } from './modules/roles/role.model.ts';
 import { UserModel } from './modules/users/user.model.ts';
+import { LiabilityCaseModel } from './modules/liability/liability-case.model.ts';
 
 const MODELS = [
   UserModel,
@@ -129,6 +130,8 @@ const MODELS = [
   QcrImportModel,
   EbPolicySnapshotModel,
   EbPolicySnapshotMemberModel,
+  // Liability cases (Public, Product, CGL, D&O, PI, E&O, Cyber & Crime): a new collection only.
+  LiabilityCaseModel,
 ];
 
 /**
