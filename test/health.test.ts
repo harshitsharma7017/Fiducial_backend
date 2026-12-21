@@ -310,6 +310,17 @@ describe('API documentation', () => {
         'PUT /api/v1/liability/cases/{id}/quotes',
         'PUT /api/v1/liability/cases/{id}/placement',
         'GET /api/v1/liability/cases/{id}/documents/{kind}',
+        // Engineering, Marine and Miscellaneous lines
+        'GET /api/v1/specialty/templates/{product}',
+        'GET /api/v1/specialty/owners',
+        'GET /api/v1/specialty/cases',
+        'POST /api/v1/specialty/cases',
+        'GET /api/v1/specialty/cases/{id}',
+        'PUT /api/v1/specialty/cases/{id}/data-sheet',
+        'PUT /api/v1/specialty/cases/{id}/rfq',
+        'PUT /api/v1/specialty/cases/{id}/quotes',
+        'PUT /api/v1/specialty/cases/{id}/placement',
+        'GET /api/v1/specialty/cases/{id}/documents/{kind}',
         // Employee Benefits (N1 to N3): GPA, GTLI, family plans, employees, templates
         'PUT /api/v1/ghi/cases/{id}/plan',
         'GET /api/v1/ghi/cases/{id}/census/imports/{importId}/error-report',

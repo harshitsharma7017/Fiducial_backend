@@ -64,6 +64,7 @@ import { QuoteAttachmentModel, QuoteModel } from './modules/quotes/quote.model.t
 import { RoleModel } from './modules/roles/role.model.ts';
 import { UserModel } from './modules/users/user.model.ts';
 import { LiabilityCaseModel } from './modules/liability/liability-case.model.ts';
+import { SpecialtyCaseModel } from './modules/specialty/specialty-case.model.ts';
 
 const MODELS = [
   UserModel,
@@ -132,6 +133,8 @@ const MODELS = [
   EbPolicySnapshotMemberModel,
   // Liability cases (Public, Product, CGL, D&O, PI, E&O, Cyber & Crime): a new collection only.
   LiabilityCaseModel,
+  // Engineering, Marine and Miscellaneous cases (CAR / EAR, CPM, Marine, Custom Duty…): new.
+  SpecialtyCaseModel,
 ];
 
 /**

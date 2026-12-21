@@ -76,6 +76,10 @@ export const PERMISSIONS = [
   'liability.create',
   'liability.edit',
   'liability.export',
+  'specialty.view',
+  'specialty.create',
+  'specialty.edit',
+  'specialty.export',
   'employees.view',
   'employees.update',
   'employees.view_dob',
@@ -497,6 +501,39 @@ export const PERMISSION_GROUPS: readonly PermissionGroup[] = [
     ],
   },
   {
+    key: 'specialty',
+    label: 'Engineering, Marine & Misc.',
+    description:
+      'Engineering (CAR / EAR, CPM), Marine (open, sales turnover and specific voyage) and Miscellaneous (Custom Duty, House Holder, Jeweller’s Block, Event, Golfer’s Indemnity) cases.',
+    permissions: [
+      {
+        key: 'specialty.view',
+        label: 'View cases',
+        description: 'See these cases: their Data Sheet, proposal form, quotes and documents.',
+      },
+      {
+        key: 'specialty.create',
+        label: 'Create cases',
+        description: 'Start new Engineering, Marine and Miscellaneous cases.',
+        requires: ['specialty.view', 'clients.view'],
+      },
+      {
+        key: 'specialty.edit',
+        label: 'Edit cases',
+        description:
+          'Change these cases: Data Sheet, sums insured, covers, excesses, warranties and clauses, quotes and placement.',
+        requires: ['specialty.view'],
+      },
+      {
+        key: 'specialty.export',
+        label: 'Download documents',
+        description: 'Download their Data Sheet, RFQ, QCR and placement slip.',
+        sensitive: true,
+        requires: ['specialty.view'],
+      },
+    ],
+  },
+  {
     key: 'employees',
     label: 'Employees and census',
     description:
@@ -902,6 +939,10 @@ export const LEGACY_SOURCE: Record<Permission, LegacyPermission> = {
   'liability.create': 'proposals.create',
   'liability.edit': 'proposals.edit',
   'liability.export': 'proposals.export',
+  'specialty.view': 'proposals.view',
+  'specialty.create': 'proposals.create',
+  'specialty.edit': 'proposals.edit',
+  'specialty.export': 'proposals.export',
 };
 
 /** The catalog permissions a legacy role is migrated with: exactly the access it had. */
