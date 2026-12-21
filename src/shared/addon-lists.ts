@@ -21,6 +21,15 @@ export const ADDON_LISTS = [
   'PROFESSIONAL_INDEMNITY',
   'E_AND_O',
   'CYBER_CRIME',
+  // Engineering, Marine and Miscellaneous lines (Dec 2026): covers offered beside the format's.
+  'CAR_EAR',
+  'CPM',
+  'MARINE_CARGO',
+  'CUSTOM_DUTY',
+  'HOUSE_HOLDER',
+  'JEWELLERS_BLOCK',
+  'EVENT',
+  'GOLFER',
 ] as const;
 
 export type AddonList = (typeof ADDON_LISTS)[number];
@@ -42,6 +51,14 @@ export const ADDON_LIST_LABELS: Record<AddonList, string> = {
   PROFESSIONAL_INDEMNITY: 'Professional Indemnity',
   E_AND_O: 'E&O',
   CYBER_CRIME: 'Cyber & Crime',
+  CAR_EAR: 'CAR / EAR',
+  CPM: 'Contractor’s Plant & Machinery',
+  MARINE_CARGO: 'Marine Cargo',
+  CUSTOM_DUTY: 'Custom Duty Package',
+  HOUSE_HOLDER: 'House Holder',
+  JEWELLERS_BLOCK: 'Jeweller’s Block',
+  EVENT: 'Event',
+  GOLFER: 'Golfer’s Indemnity',
 };
 
 /** The add-on list the Employee Benefits cases (GMC, GPA, GTLI) choose their covers from. */

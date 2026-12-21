@@ -69,6 +69,12 @@ export const AUDIT_ACTIONS = {
   LIABILITY_RFQ_SENT: 'LIABILITY_RFQ_SENT',
   LIABILITY_PLACEMENT_SAVED: 'LIABILITY_PLACEMENT_SAVED',
   LIABILITY_DOCUMENT_DOWNLOADED: 'LIABILITY_DOCUMENT_DOWNLOADED',
+  SPECIALTY_CASE_CREATED: 'SPECIALTY_CASE_CREATED',
+  SPECIALTY_CASE_UPDATED: 'SPECIALTY_CASE_UPDATED',
+  SPECIALTY_QUOTES_SAVED: 'SPECIALTY_QUOTES_SAVED',
+  SPECIALTY_RFQ_SENT: 'SPECIALTY_RFQ_SENT',
+  SPECIALTY_PLACEMENT_SAVED: 'SPECIALTY_PLACEMENT_SAVED',
+  SPECIALTY_DOCUMENT_DOWNLOADED: 'SPECIALTY_DOCUMENT_DOWNLOADED',
   QCR_IMPORT_READ: 'QCR_IMPORT_READ',
   QCR_IMPORT_CREATED: 'QCR_IMPORT_CREATED',
   QCR_IMPORT_DISCARDED: 'QCR_IMPORT_DISCARDED',
@@ -293,6 +299,8 @@ export const AUDIT_ENTITIES = {
   WC_CASE: 'wc_case',
   /** A liability case (Public, Product, CGL, D&O, PI, E&O, Cyber & Crime). */
   LIABILITY_CASE: 'liability_case',
+  /** An Engineering, Marine or Miscellaneous case (CAR / EAR, CPM, Marine, Custom Duty…). */
+  SPECIALTY_CASE: 'specialty_case',
   /** A QCR uploaded to create a renewal from (entity id: the import's id). */
   QCR_IMPORT: 'qcr_import',
 } as const;
@@ -372,6 +380,12 @@ export const AUDIT_ACTION_KINDS: Record<AuditAction, AuditKind> = {
   LIABILITY_RFQ_SENT: 'SEND',
   LIABILITY_PLACEMENT_SAVED: 'EDIT',
   LIABILITY_DOCUMENT_DOWNLOADED: 'EXPORT',
+  SPECIALTY_CASE_CREATED: 'CREATE',
+  SPECIALTY_CASE_UPDATED: 'EDIT',
+  SPECIALTY_QUOTES_SAVED: 'EDIT',
+  SPECIALTY_RFQ_SENT: 'SEND',
+  SPECIALTY_PLACEMENT_SAVED: 'EDIT',
+  SPECIALTY_DOCUMENT_DOWNLOADED: 'EXPORT',
   QCR_IMPORT_READ: 'CREATE',
   QCR_IMPORT_CREATED: 'CREATE',
   QCR_IMPORT_DISCARDED: 'EDIT',
@@ -602,6 +616,12 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   LIABILITY_RFQ_SENT: 'Liability RFQ insurers recorded',
   LIABILITY_PLACEMENT_SAVED: 'Liability placement recorded',
   LIABILITY_DOCUMENT_DOWNLOADED: 'Liability document downloaded',
+  SPECIALTY_CASE_CREATED: 'Engineering / Marine / Misc. case created',
+  SPECIALTY_CASE_UPDATED: 'Engineering / Marine / Misc. Data Sheet saved',
+  SPECIALTY_QUOTES_SAVED: 'Engineering / Marine / Misc. quotes saved',
+  SPECIALTY_RFQ_SENT: 'Engineering / Marine / Misc. RFQ insurers recorded',
+  SPECIALTY_PLACEMENT_SAVED: 'Engineering / Marine / Misc. placement recorded',
+  SPECIALTY_DOCUMENT_DOWNLOADED: 'Engineering / Marine / Misc. document downloaded',
   QCR_IMPORT_READ: 'QCR uploaded and read',
   QCR_IMPORT_CREATED: 'Renewal created from a QCR',
   QCR_IMPORT_DISCARDED: 'QCR import discarded',
@@ -813,6 +833,7 @@ export const AUDIT_ENTITY_LABELS: Record<AuditEntity, string> = {
   chat_group: 'Chat group',
   wc_case: 'Workmen compensation case',
   liability_case: 'Liability case',
+  specialty_case: 'Engineering / Marine / Misc. case',
   qcr_import: 'QCR import',
 };
 

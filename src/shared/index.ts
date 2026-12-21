@@ -67,4 +67,5 @@ export * from './users.ts';
 export * from './existing-ocr.ts';
 export * from './wc.ts';
 export * from './liability.ts';
+export * from './specialty.ts';
 export * from './qcr-import.ts';
