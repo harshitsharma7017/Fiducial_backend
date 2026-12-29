@@ -193,6 +193,11 @@ export const GhiCensusSummarySchema = z.object({
   /** Every member: employees and dependants. */
   lives: z.number().int(),
   byRelationship: z.record(GhiRelationshipSchema, z.number().int()),
+  /**
+   * Child 1, Child 2, Child 3 (client review 28/12/2026): how many families have a first child, a
+   * second, a third. Missing on summaries worked out before it.
+   */
+  byChild: z.array(z.number().int()).optional(),
   byAgeBand: z.array(z.object({ band: z.string(), label: z.string(), lives: z.number().int() })),
   /**
    * Age-wise breakup (client review 4/11/2026): the lives of each age band by relationship group.
@@ -375,3 +380,19 @@ export const GhiCommitResultSchema = z.object({
   summary: GhiCensusSummarySchema,
 });
 export type GhiCommitResult = z.infer<typeof GhiCommitResultSchema>;
+
+/** The rows of "Lives by relationship": the children one row each, Child 1, Child 2, Child 3. */
+export function censusRelationshipRows(
+  summary: Pick<GhiCensusSummary, 'byRelationship' | 'byChild'>,
+): { label: string; lives: number }[] {
+  return GHI_RELATIONSHIPS.flatMap((relationship) =>
+    relationship === 'CHILD' && summary.byChild
+      ? summary.byChild.map((lives, index) => ({ label: `Child ${index + 1}`, lives }))
+      : [
+          {
+            label: GHI_RELATIONSHIP_LABELS[relationship],
+            lives: summary.byRelationship[relationship] ?? 0,
+          },
+        ],
+  );
+}

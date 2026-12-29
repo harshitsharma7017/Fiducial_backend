@@ -114,6 +114,32 @@ function emptyRequirementsOf(product: EbProduct) {
 }
 
 /**
+ * The Data Sheet a renewal or roll over starts with (client review, 28 Dec 2026): the coverages of
+ * the client's last case of the product, so the RFQ asks for what the client has now unless staff
+ * change it. The headcount, claims and age date are the new year's, and stay blank. Null when the
+ * client has no earlier case here.
+ */
+async function lastCoverages(product: EbProduct, clientId: Types.ObjectId) {
+  const last = await GhiCaseModel.findOne(
+    {
+      clientId,
+      requirementsSaved: true,
+      // Cases from before GPA and GTLI carry no product: they are all GMC.
+      product: product === 'GMC' ? { $in: ['GMC', null] } : product,
+    },
+    { reference: 1, requirements: 1 },
+  )
+    .sort({ _id: -1 })
+    .lean();
+  if (!last) return null;
+  const { employeeCount, claims, ageReferenceDate } = emptyRequirementsOf(product);
+  return {
+    reference: last.reference,
+    requirements: { ...last.requirements, employeeCount, claims, ageReferenceDate },
+  };
+}
+
+/**
  * Creates a GMC, GPA or GTLI case (Requirement 1). The company and staff are checked before the
  * transaction, so a refused request takes no reference number (1.9). The reference continues the
  * product's own yearly series (1.6, 16.8). The plan comes from the company's default, else GTLI
@@ -135,6 +161,7 @@ export async function createCaseOf(
   const scope = scopeOf(product);
   // The case keeps the GST rate in force today, as a Property proposal does (M-8).
   const gstRatePercent = await taxRatePercentOn('GST', istDay(now), options.defaultGstRatePercent);
+  const last = continuesPolicy(input.type) ? await lastCoverages(product, client._id) : null;
   return withTransaction(async (session) => {
     const reference = await nextReference(product, session);
     const planAssignment = await initialAssignment(
@@ -160,7 +187,7 @@ export async function createCaseOf(
           existingInsurer: input.existingInsurer,
           existingPolicyNumber: input.existingPolicyNumber,
           gstRatePercent: toDecimal128(gstRatePercent),
-          requirements: emptyRequirementsOf(product),
+          requirements: last?.requirements ?? emptyRequirementsOf(product),
           requirementsSaved: false,
           requirementsRevision: 0,
           censusRevision: 0,
@@ -174,6 +201,15 @@ export async function createCaseOf(
               actorId: userId,
               message: `${product === 'GMC' ? 'Group health' : EB_PRODUCT_NAMES[product]} ${GHI_CASE_TYPE_LABELS[input.type].toLowerCase()} case created for ${client.name}`,
             },
+            ...(last
+              ? [
+                  {
+                    at: now,
+                    actorId: userId,
+                    message: `Coverages carried over from ${last.reference}; check them on the Data Sheet`,
+                  },
+                ]
+              : []),
             ...(planAssignment
               ? [
                   {
@@ -617,8 +653,6 @@ export async function declineInsurerOf(
     throw validationError([
       { location: 'params', path: 'insurerId', message: 'This insurer is not on the case' },
     ]);
-  if (item.status === 'NOT_SENT')
-    throw conflict(ERROR_CODES.CONFLICT, 'Send the RFQ to this insurer first.');
   const actorId = new Types.ObjectId(actor.id);
   const names = await insurerNames([item.insurerId]);
   await withTransaction(async (session) => {

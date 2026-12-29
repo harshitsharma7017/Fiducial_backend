@@ -152,12 +152,6 @@ async function checkQuote(
       { location: 'body', path: 'insurerId', message: 'Choose an insurer on this case' },
     ]);
   }
-  if (item.status === 'NOT_SENT') {
-    throw conflict(
-      ERROR_CODES.CONFLICT,
-      'Send the RFQ to this insurer before recording its quote.',
-    );
-  }
   const issues: { location: 'body'; path: string; message: string }[] = [];
   if (input.finalize && input.basePremium === null) {
     issues.push({

@@ -1,5 +1,6 @@
 import { continuesPolicy } from '../../shared/case-types.ts';
 import {
+  censusRelationshipRows,
   GHI_AGE_GROUPS,
   GHI_AGE_GROUP_LABELS,
   GHI_CASE_TYPE_LABELS,
@@ -10,7 +11,6 @@ import {
   CENSUS_GROUPS,
   CENSUS_GROUP_LABELS,
   ghiQuoteOptions,
-  GHI_RELATIONSHIPS,
   GHI_RELATIONSHIP_LABELS,
   GHI_ROOM_RENT_KIND_LABELS,
   GHI_BENEFIT_LABELS,
@@ -350,11 +350,8 @@ export function summarySheet(
       { cells: fullWidth('Total', summary.lives), style: 'total' },
       { cells: ['Lives by relationship'], style: 'section' },
       { cells: fullWidth('Relationship', 'Lives'), style: 'header' },
-      ...GHI_RELATIONSHIPS.map((relationship) => ({
-        cells: fullWidth(
-          GHI_RELATIONSHIP_LABELS[relationship],
-          summary.byRelationship[relationship] ?? 0,
-        ),
+      ...censusRelationshipRows(summary).map(({ label: name, lives }) => ({
+        cells: fullWidth(name, lives),
       })),
       { cells: ['Sum insured distribution'], style: 'section' },
       { cells: fullWidth('Sum insured', 'Families', 'Lives'), style: 'header' },

@@ -2,6 +2,7 @@ import {
   CENSUS_GROUPS,
   CENSUS_GROUP_LABELS,
   CENSUS_GROUP_OF,
+  GHI_MAX_CHILDREN,
   GHI_RELATIONSHIPS,
   STANDARD_AGE_BANDS,
   bandIndexOf,
@@ -91,6 +92,21 @@ export function familyBreakup(
     .map(([label, { families: count, lives }]) => ({ label, families: count, lives }));
 }
 
+/** How many families have a first child, a second, a third…; three at least, so all three show. */
+export function childrenByOrder(
+  members: readonly Pick<SummaryMember, 'employeeKey' | 'relationship'>[],
+): number[] {
+  const children = new Map<string, number>();
+  for (const { employeeKey, relationship } of members) {
+    if (relationship === 'CHILD') children.set(employeeKey, (children.get(employeeKey) ?? 0) + 1);
+  }
+  const counts = [...children.values()];
+  return Array.from(
+    { length: Math.max(GHI_MAX_CHILDREN, ...counts) },
+    (_, index) => counts.filter((count) => count > index).length,
+  );
+}
+
 export function summarizeCensus(
   members: readonly SummaryMember[],
   options: SummaryOptions,
@@ -153,6 +169,7 @@ export function summarizeCensus(
     employees: byRelationship.SELF,
     lives: members.length,
     byRelationship,
+    byChild: childrenByOrder(members),
     byAgeBandAndGroup: bandList.map((band, index) => ({
       band: bandKeyOf(band),
       label: band.label,
