@@ -192,6 +192,12 @@ function lookupValues(failed: readonly SheetRow[], key: 'occupancyCode' | 'pinco
   });
 }
 
+/** Every GST registration of a client. */
+const gstinsOf = (doc: { gstin: string | null; otherGstins?: string[] }) => [
+  ...(doc.gstin ? [doc.gstin] : []),
+  ...(doc.otherGstins ?? []),
+];
+
 // Clients
 
 interface ClientRow {
@@ -244,10 +250,15 @@ async function checkClients(rows: readonly SheetRow[]): Promise<Checked<ClientRo
   const gstins = parsed.flatMap((c) => (c.value.gstin ? [c.value.gstin] : []));
   const nameKeys = parsed.flatMap((c) => (c.value.gstin ? [] : [sortKey(c.value.name)]));
   const [takenGstins, takenNames] = await Promise.all([
-    ClientModel.find({ gstin: { $in: gstins } }, { gstin: 1, name: 1 }).lean(),
+    ClientModel.find(
+      { $or: [{ gstin: { $in: gstins } }, { otherGstins: { $in: gstins } }] },
+      { gstin: 1, otherGstins: 1, name: 1 },
+    ).lean(),
     ClientModel.find({ nameKey: { $in: nameKeys }, gstin: null }, { nameKey: 1, name: 1 }).lean(),
   ]);
-  const ownerOfGstin = new Map(takenGstins.map((doc) => [doc.gstin, doc.name]));
+  const ownerOfGstin = new Map(
+    takenGstins.flatMap((doc) => gstinsOf(doc).map((gstin) => [gstin, doc.name] as const)),
+  );
   const existingNames = new Set(takenNames.map((doc) => doc.nameKey));
 
   const valid: Candidate<ClientRow>[] = [];
@@ -395,7 +406,10 @@ async function checkLocations(rows: readonly SheetRow[]): Promise<Checked<Locati
     c.value.clientGstin ? [] : [sortKey(c.value.clientName)],
   );
   const [byGstinDocs, byNameDocs, pincodes, occupancies] = await Promise.all([
-    ClientModel.find({ gstin: { $in: gstins } }, { gstin: 1, name: 1 }).lean(),
+    ClientModel.find(
+      { $or: [{ gstin: { $in: gstins } }, { otherGstins: { $in: gstins } }] },
+      { gstin: 1, otherGstins: 1, name: 1 },
+    ).lean(),
     ClientModel.find({ nameKey: { $in: nameKeys } }, { nameKey: 1, name: 1 }).lean(),
     pincodesByValue([...parsed.map((c) => c.value.pincode), ...lookupValues(failed, 'pincode')]),
     occupanciesByCode([
@@ -404,7 +418,9 @@ async function checkLocations(rows: readonly SheetRow[]): Promise<Checked<Locati
     ]),
   ]);
   issues.push(...masterIssues(entity, failed, occupancies, pincodes));
-  const clientByGstin = new Map(byGstinDocs.map((doc) => [doc.gstin, doc as ClientRef]));
+  const clientByGstin = new Map(
+    byGstinDocs.flatMap((doc) => gstinsOf(doc).map((gstin) => [gstin, doc as ClientRef] as const)),
+  );
   const clientsByName = new Map<string, ClientRef[]>();
   for (const doc of byNameDocs) {
     clientsByName.set(doc.nameKey, [...(clientsByName.get(doc.nameKey) ?? []), doc]);

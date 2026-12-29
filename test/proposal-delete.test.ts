@@ -47,6 +47,7 @@ beforeAll(async () => {
     .send({
       name: 'Bin Test Mills',
       gstin: null,
+      pan: 'AAAPL1234C',
       address: {
         line1: '1 Mill Road',
         line2: '',

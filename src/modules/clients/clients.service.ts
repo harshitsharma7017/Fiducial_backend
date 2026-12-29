@@ -13,6 +13,7 @@ import {
   type PincodeRecord,
   type UpdateClientLocationRequest,
   type UpdateClientRequest,
+  panOfGstin,
 } from '../../shared/index.ts';
 import { Types, mongo, type QueryFilter } from 'mongoose';
 import { withTransaction } from '../../lib/db.ts';
@@ -70,6 +71,29 @@ async function lookupOccupancy(tacCode: string, path: string): Promise<Occupancy
   }
 }
 
+/**
+ * A client's further occupancies: each once, never the main one; one already on the client keeps
+ * the description stored, even when the active master no longer has it.
+ */
+async function lookupOtherOccupancies(
+  codes: readonly string[],
+  main: string | null,
+  saved: readonly OccupancyRef[] = [],
+): Promise<OccupancyRef[]> {
+  const wanted = [...new Set(codes)].filter((code) => code !== main);
+  return Promise.all(
+    wanted.map(
+      async (code) =>
+        saved.find((item) => item.tacCode === code) ??
+        (await lookupOccupancy(code, 'otherOccupancyCodes')),
+    ),
+  );
+}
+
+/** The further registrations: each once, never the main one. */
+const otherGstinsOf = (gstins: readonly string[], main: string | null) =>
+  [...new Set(gstins)].filter((gstin) => gstin !== main);
+
 /** The pincode from the active master, or a field error when it is not in it. */
 async function lookupPincode(pincode: string): Promise<PincodeRecord> {
   try {
@@ -87,7 +111,7 @@ async function assertGstinFree(
   clientId: Types.ObjectId | null,
   session: mongo.ClientSession,
 ): Promise<void> {
-  const filter: QueryFilter<ClientDoc> = { gstin };
+  const filter: QueryFilter<ClientDoc> = { $or: [{ gstin }, { otherGstins: gstin }] };
   if (clientId) filter._id = { $ne: clientId };
   const other = await ClientModel.findOne(filter, { name: 1 }).session(session).lean();
   if (other) throw gstinTaken(gstin, { id: other._id.toHexString(), name: other.name });
@@ -109,7 +133,12 @@ export async function listClients(query: ClientListQuery): Promise<Paginated<Cli
       { name: { $regex: escapeRegExp(query.q), $options: 'i' } },
     ];
     const gstinPrefix = query.q.replace(/\s+/g, '').toUpperCase();
-    if (/^[0-9A-Z]+$/.test(gstinPrefix)) byText.push({ gstin: { $regex: `^${gstinPrefix}` } });
+    if (/^[0-9A-Z]+$/.test(gstinPrefix)) {
+      byText.push(
+        { gstin: { $regex: `^${gstinPrefix}` } },
+        { otherGstins: { $regex: `^${gstinPrefix}` } },
+      );
+    }
     conditions.push({ $or: byText });
   }
   if (query.cursor) {
@@ -178,17 +207,22 @@ export function newClientFields(
   input: CreateClientRequest,
   occupancy: OccupancyRef | null,
   actorId: string,
+  otherOccupancies: readonly OccupancyRef[] = [],
 ): Omit<ClientDoc, '_id' | 'createdAt' | 'updatedAt'> {
   const userId = new Types.ObjectId(actorId);
   return {
     name: input.name,
     nameKey: sortKey(input.name),
     gstin: input.gstin,
+    otherGstins: otherGstinsOf(input.otherGstins ?? [], input.gstin),
     address: input.address,
     contacts: input.contacts,
     natureOfBusiness: input.natureOfBusiness ?? null,
     occupancy,
+    otherOccupancies: [...otherOccupancies],
     ...kycFields(input),
+    // A GSTIN holds its owner's PAN: no need to type it.
+    pan: input.pan ?? (input.gstin ? panOfGstin(input.gstin) : null),
     createdBy: userId,
     updatedBy: userId,
   };
@@ -198,12 +232,17 @@ export async function createClient(input: CreateClientRequest, actor: Actor): Pr
   const occupancy = input.occupancyCode
     ? await lookupOccupancy(input.occupancyCode, 'occupancyCode')
     : null;
+  const others = await lookupOtherOccupancies(
+    input.otherOccupancyCodes ?? [],
+    occupancy?.tacCode ?? null,
+  );
+  const fields = newClientFields(input, occupancy, actor.id, others);
   try {
     return await withTransaction(async (session) => {
-      if (input.gstin) await assertGstinFree(input.gstin, null, session);
-      const [doc] = await ClientModel.create([newClientFields(input, occupancy, actor.id)], {
-        session,
-      });
+      for (const gstin of [fields.gstin, ...(fields.otherGstins ?? [])]) {
+        if (gstin) await assertGstinFree(gstin, null, session);
+      }
+      const [doc] = await ClientModel.create([fields], { session });
       if (!doc) throw new Error('Client was not created');
       const client = toClientDto(doc.toObject(), 0);
       await writeAudit(
@@ -232,7 +271,7 @@ export async function updateClient(
   changes: UpdateClientRequest,
   actor: Actor,
 ): Promise<Client> {
-  const existing = await ClientModel.findById(id, { occupancy: 1 }).lean();
+  const existing = await ClientModel.findById(id, { occupancy: 1, otherOccupancies: 1 }).lean();
   if (!existing) throw clientNotFound();
   // A new code must be in the active master; an unchanged one keeps the description stored.
   // Left out (undefined) leaves it as it is. A recorded occupancy can be changed but not removed:
@@ -255,6 +294,17 @@ export async function updateClient(
     occupancy = await lookupOccupancy(changes.occupancyCode, 'occupancyCode');
   }
 
+  const main = (occupancy ?? existing.occupancy)?.tacCode ?? null;
+  const others =
+    changes.otherOccupancyCodes === undefined && occupancy === undefined
+      ? undefined
+      : await lookupOtherOccupancies(
+          changes.otherOccupancyCodes ??
+            (existing.otherOccupancies ?? []).map((item) => item.tacCode),
+          main,
+          existing.otherOccupancies ?? [],
+        );
+
   try {
     return await withTransaction(async (session) => {
       const before = await ClientModel.findById(id).session(session).lean();
@@ -273,6 +323,18 @@ export async function updateClient(
         }
         set.gstin = changes.gstin;
       }
+      if (changes.otherGstins !== undefined || changes.gstin !== undefined) {
+        const gstins = otherGstinsOf(
+          changes.otherGstins ?? before.otherGstins ?? [],
+          changes.gstin === undefined ? before.gstin : changes.gstin,
+        );
+        for (const gstin of gstins) {
+          if (!before.otherGstins?.includes(gstin)) {
+            await assertGstinFree(gstin, before._id, session);
+          }
+        }
+        set.otherGstins = gstins;
+      }
       if (changes.address !== undefined) set.address = changes.address;
       if (changes.contacts !== undefined) set.contacts = changes.contacts;
       if (changes.natureOfBusiness !== undefined) set.natureOfBusiness = changes.natureOfBusiness;
@@ -283,6 +345,7 @@ export async function updateClient(
         set.aadhaarLast4 = aadhaarLast4;
       }
       if (occupancy !== undefined) set.occupancy = occupancy;
+      if (others !== undefined) set.otherOccupancies = others;
 
       const after = await ClientModel.findByIdAndUpdate(
         id,

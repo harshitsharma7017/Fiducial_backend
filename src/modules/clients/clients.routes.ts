@@ -10,7 +10,7 @@ import {
   ClientLocationSchema,
   ClientSchema,
   CreateClientLocationRequestSchema,
-  CreateClientRequestSchema,
+  NewClientRequestSchema,
   SetAddonFavouritesRequestSchema,
   UpdateClientLocationRequestSchema,
   UpdateClientRequestSchema,
@@ -55,7 +55,7 @@ export function createClientsRouter(options: { jwtSecret: string }): Router {
   router.post(
     '/',
     create,
-    route({ body: CreateClientRequestSchema }, async ({ body }, req, res) => {
+    route({ body: NewClientRequestSchema }, async ({ body }, req, res) => {
       res.status(201).json(await createClient(body, actorOf(req)));
     }),
   );
@@ -172,7 +172,7 @@ documentRoute({
     'Needs clients.create. The GSTIN is checked for format, state code and check digit, and ' +
     'must not belong to another client (409 GSTIN_TAKEN). The occupancy code must be in the ' +
     'active occupancy master. Audited with every new value.',
-  request: { body: { content: { 'application/json': { schema: CreateClientRequestSchema } } } },
+  request: { body: { content: { 'application/json': { schema: NewClientRequestSchema } } } },
   responses: {
     201: {
       description: 'The created client',

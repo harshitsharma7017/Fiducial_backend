@@ -85,11 +85,23 @@ export const AadhaarSchema = z
 /** An Aadhaar number as shown: only its last 4 digits. */
 export const maskAadhaar = (last4: string) => `XXXX-XXXX-${last4}`;
 
+/** Further occupancies and GST registrations of one client. */
+export const MAX_OTHER_OCCUPANCIES = 20;
+export const MAX_OTHER_GSTINS = 40;
+
+/** The PAN a GSTIN holds: its 3rd to 12th characters. */
+export const panOfGstin = (gstin: string) => gstin.slice(2, 12);
+
 export const CreateClientRequestSchema = z.strictObject({
   /** "Name of the Insured" on the Data Sheet. */
   name: z.string().trim().min(1, 'Enter the insured name').max(200, 'Name is too long'),
   /** Null for an insured without GST registration. Unique across clients when present. */
   gstin: blankAsNull(GstinSchema),
+  /** The client's further GST registrations (other states or units). */
+  otherGstins: z
+    .array(GstinSchema)
+    .max(MAX_OTHER_GSTINS, `Add at most ${MAX_OTHER_GSTINS} registrations`)
+    .optional(),
   /** "Communication Address" on the Data Sheet. */
   address: AddressInputSchema,
   contacts: ContactsInputSchema,
@@ -101,10 +113,15 @@ export const CreateClientRequestSchema = z.strictObject({
     z.string().trim().max(300, 'Nature of business is too long'),
   ).optional(),
   /**
-   * TAC code in the active occupancy master. Blank or left out when not yet known; a Property
-   * proposal cannot be started for the client until it is recorded.
+   * TAC code in the active occupancy master: the client's main occupancy. Blank or left out when
+   * not yet known; the RFQ of a Property proposal needs it.
    */
   occupancyCode: blankAsNull(TacCodeSchema).optional(),
+  /** The client's further occupancies, each by its TAC code. */
+  otherOccupancyCodes: z
+    .array(TacCodeSchema)
+    .max(MAX_OTHER_OCCUPANCIES, `Add at most ${MAX_OTHER_OCCUPANCIES} occupancies`)
+    .optional(),
   /** KYC: the client's PAN. Optional; left out of an update, it stays as it is. */
   pan: blankAsNull(PanSchema).optional(),
   /**
@@ -117,6 +134,20 @@ export type CreateClientRequest = z.infer<typeof CreateClientRequestSchema>;
 /** What a form holds before parsing: blank optional fields are "". */
 export type CreateClientFormValues = z.input<typeof CreateClientRequestSchema>;
 
+/**
+ * A new client: its GSTIN, or its PAN when it has no GST registration (client review, 28 Dec
+ * 2026). Clients recorded before, or imported, may have neither.
+ */
+export const NewClientRequestSchema = CreateClientRequestSchema.refine(
+  (client) => Boolean(client.gstin || client.pan),
+  {
+    path: ['gstin'],
+    message: 'Enter the GSTIN, or the PAN when the client has no GST registration',
+    // Said along with what else is wrong, not after it is put right.
+    when: ({ value }) => typeof value === 'object' && value !== null,
+  },
+);
+
 /** Only the fields sent are changed; contacts are replaced as a whole. */
 export const UpdateClientRequestSchema = CreateClientRequestSchema.partial().refine(
   (body) => Object.keys(body).length > 0,
@@ -128,10 +159,12 @@ export const ClientSchema = z.object({
   id: ObjectIdSchema,
   name: z.string(),
   gstin: z.string().nullable(),
+  otherGstins: z.array(z.string()).default([]),
   address: AddressSchema,
   contacts: z.array(ContactSchema),
   natureOfBusiness: z.string().nullable(),
   occupancy: OccupancyRefSchema.nullable(),
+  otherOccupancies: z.array(OccupancyRefSchema).default([]),
   pan: z.string().nullable(),
   /** The Aadhaar number masked (XXXX-XXXX-1234); the full number only through its reveal. */
   aadhaarMasked: z.string().nullable(),
