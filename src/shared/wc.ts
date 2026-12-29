@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { IsoDateTimeSchema, ObjectIdSchema } from './common.ts';
+import { DEFAULT_PRINT_OPTIONS, PrintOptionsSchema } from './print-options.ts';
 
 // Workmen's Compensation (WC), an Employee Benefits line in the client's format ("WC Format.xlsx":
 // Data Sheet, RFQ and Quote sheets). A case has any number of worker categories (designation,
@@ -138,6 +139,8 @@ export const WcDataSheetInputSchema = z.strictObject({
     .refine(distinctText, 'Each condition once'),
   /** A renewal's policy in force; null on new business. */
   expiringPolicy: WcExpiringPolicySchema.nullable(),
+  /** What the case prints on its documents. */
+  print: PrintOptionsSchema.default(DEFAULT_PRINT_OPTIONS),
 });
 export type WcDataSheetInput = z.infer<typeof WcDataSheetInputSchema>;
 
@@ -248,6 +251,8 @@ export const WcDocumentParamsSchema = z.strictObject({
 });
 export const WcDocumentQuerySchema = z.strictObject({
   format: z.enum(['xlsx', 'pdf']).default('pdf'),
+  /** An earlier version of the Data Sheet (data-sheet only); the current one when left out. */
+  version: z.coerce.number().int().min(1).optional(),
 });
 
 export const WcCaseSchema = WcDataSheetInputSchema.safeExtend({
@@ -272,8 +277,10 @@ export const WcCaseSchema = WcDataSheetInputSchema.safeExtend({
   recommendedInsurerId: ObjectIdSchema.nullable(),
   remarks: z.string().nullable(),
   stage: z.enum(WC_STAGES),
-  /** The RFQ has gone to an insurer: the Data Sheet stays as it was quoted on. */
+  /** The policy is placed: the Data Sheet no longer changes. */
   locked: z.boolean(),
+  /** The Data Sheet's version: one more each time it changes after its RFQ has gone out. */
+  dataSheetVersion: z.number().int().min(1),
   rfqInsurers: z.array(
     z.object({
       insurerId: ObjectIdSchema,

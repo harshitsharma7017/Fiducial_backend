@@ -18,6 +18,8 @@ import {
   type LiabilityTerm,
 } from '../../shared/index.ts';
 import {
+  CHANGED_NOTE,
+  differs,
   money,
   type DocumentModel,
   type SheetCell,
@@ -49,7 +51,8 @@ function policyNoLine(record: LiabilityCase): string {
   const number = continuesPolicy(record.type)
     ? (record.existing?.policyNumber ?? LIABILITY_TYPE_LABELS[record.type])
     : 'Fresh';
-  return `Ref Policy No: ${number} · Ref: ${record.reference}`;
+  const version = record.dataSheetVersion > 1 ? ` · Version ${record.dataSheetVersion}` : '';
+  return `Ref Policy No: ${number} · Ref: ${record.reference}${version}`;
 }
 
 function insuredRows(record: LiabilityCase, options: { dueDate?: boolean } = {}): SheetRow[] {
@@ -99,7 +102,7 @@ function liftRows(record: LiabilityCase): SheetRow[] {
   ];
 }
 
-function expiringRows(record: LiabilityCase): SheetRow[] {
+function expiringRows(record: LiabilityCase, withPremium = true): SheetRow[] {
   const existing = record.existing;
   if (!continuesPolicy(record.type) || !existing) return [];
   const premium = existing.netPremium
@@ -109,7 +112,7 @@ function expiringRows(record: LiabilityCase): SheetRow[] {
     { cells: ['Expiring policy details'], style: 'section' },
     ...(existing.policyNumber ? [label('Policy No:', existing.policyNumber)] : []),
     label(`${liabilityLimitWord(record.product)}:`, rupees(existing.limit)),
-    label('Premium incl GST:', rupees(premium?.totalPremium)),
+    ...(withPremium ? [label('Premium incl GST:', rupees(premium?.totalPremium))] : []),
     label('Insurer:', existing.insurer ?? '—'),
     label('Changes in renewal quote:', existing.changes ?? 'Nil'),
     label('Claim details if any:', existing.claims ?? 'Nil'),
@@ -144,6 +147,9 @@ function termRows(
 ): SheetRow[] {
   if (rows.length === 0) return [];
   const withExisting = Boolean(continuing(record));
+  // A policy whose terms were never entered has nothing to compare with.
+  const compared = withExisting && rows.some((row) => row.existing);
+  const changed = (row: LiabilityTerm) => compared && differs(row.existing, row.proposed);
   return [
     {
       cells: pad(
@@ -152,9 +158,11 @@ function termRows(
       ),
       style: 'header',
     },
+    ...(rows.some(changed) ? [CHANGED_NOTE] : []),
     ...grouped(rows).flatMap(({ group, rows: lines }) => [
       ...(group ? [{ cells: [group], style: 'section' as const }] : []),
       ...lines.map((row) => ({
+        ...(changed(row) ? { changed: [2] } : {}),
         cells: pad(
           [
             row.label,
@@ -352,7 +360,7 @@ function publicDataSheet(record: LiabilityCase): SheetModel {
         ],
       })),
       ...liftRows(record),
-      ...expiringRows(record),
+      ...expiringRows(record, record.print.lastYearPremium),
       {
         cells: [
           'Note: Kindly inform us for any changes required in sum insured, address changes or coverage if any.',
@@ -370,9 +378,20 @@ function publicDataSheet(record: LiabilityCase): SheetModel {
 function dataSheets(record: LiabilityCase): SheetModel[] {
   if (record.product === 'PUBLIC') return [publicDataSheet(record)];
   const taken = new Set<string>();
-  return LIABILITY_QUESTIONNAIRES[record.product].map((form) =>
-    questionnaireSheet(record, form, sheetName(form.title, taken)),
-  );
+  // The policy in force follows the first form, as Public Liability's own sheet prints it.
+  return LIABILITY_QUESTIONNAIRES[record.product].map((form, index) => {
+    const sheet = questionnaireSheet(record, form, sheetName(form.title, taken));
+    return index === 0
+      ? { ...sheet, rows: [...sheet.rows, ...expiringRows(record, record.print.lastYearPremium)] }
+      : sheet;
+  });
+}
+
+/** Whether the RFQ prints a line of the block: an exclusion, unless its wording says warranty. */
+function printsExclusion({ print }: LiabilityCase, row: LiabilityTerm): boolean {
+  const warranty = /warrant/i.test(row.label);
+  const exclusion = !warranty || /exclu/i.test(row.label);
+  return (warranty && print.warranties) || (exclusion && print.exclusions);
 }
 
 /** The RFQ: the risk, the limits to quote, and every line with an Insurer Response column. */
@@ -403,7 +422,7 @@ function rfqSheet(record: LiabilityCase): SheetModel {
       ...termRows('Coverages', record.coverages, record, ['Insurer Response'], () => [null], span),
       ...termRows(
         'Exclusions & Warranties',
-        record.exclusions,
+        record.exclusions.filter((row) => printsExclusion(record, row)),
         record,
         ['Insurer Response'],
         () => [null],
@@ -411,7 +430,7 @@ function rfqSheet(record: LiabilityCase): SheetModel {
       ),
       ...liftRows(record),
       ...listRows('Subjectivity', record.subjectivities),
-      ...expiringRows(record),
+      ...expiringRows(record, record.print.lastYearPremium),
     ],
   };
 }
@@ -484,10 +503,9 @@ function qcrSheet(record: LiabilityCase): SheetModel {
             },
           ]
         : []),
-      ...(lowest.length > 0
-        ? [{ cells: ['Lowest total premium'], style: 'section' as const }]
+      ...(record.print.lowestPremium && lowest.length > 0
+        ? [{ cells: ['Lowest total premium'], style: 'section' as const }, ...lowest]
         : []),
-      ...lowest,
       ...(recommended
         ? [{ cells: ['Recommendation:', recommended.insurerName], style: 'highlight' as const }]
         : []),
@@ -591,7 +609,7 @@ export function liabilityDocument(
   const prefix = LIABILITY_REFERENCE_PREFIXES[record.product];
   return {
     title: `${LIABILITY_PRODUCT_LABELS[record.product]} ${TITLES[kind]} ${record.reference} — ${record.client.name}`,
-    fileBase: `${prefix}-${TITLES[kind].replace(/\s+/g, '-')}-${record.reference}`,
+    fileBase: `${prefix}-${TITLES[kind].replace(/\s+/g, '-')}-${record.reference}${kind === 'data-sheet' && record.dataSheetVersion > 1 ? `-v${record.dataSheetVersion}` : ''}`,
     sheets,
   };
 }

@@ -1,4 +1,5 @@
 import {
+  DataSheetVersionsResponseSchema,
   CreateLiabilityCaseRequestSchema,
   ERROR_CODES,
   LiabilityCaseIdParamsSchema,
@@ -31,6 +32,7 @@ import {
   auditLiabilityDownload,
   createLiabilityCase,
   getLiabilityCase,
+  liabilityDataSheetVersions,
   getLiabilityTemplate,
   listLiabilityCases,
   listLiabilityOwners,
@@ -143,12 +145,22 @@ export function createLiabilityRouter(options: {
   );
 
   router.get(
+    '/cases/:id/data-sheet/versions',
+    route({ params: LiabilityCaseIdParamsSchema }, async ({ params }, _req, res) => {
+      res.json(await liabilityDataSheetVersions(params.id));
+    }),
+  );
+
+  router.get(
     '/cases/:id/documents/:kind',
     requirePermission('liability.export'),
     route(
       { params: LiabilityDocumentParamsSchema, query: LiabilityDocumentQuerySchema },
       async ({ params, query }, req, res) => {
-        const record = await getLiabilityCase(params.id);
+        const record = await getLiabilityCase(
+          params.id,
+          params.kind === 'data-sheet' ? query.version : undefined,
+        );
         if (params.kind === 'placement-slip' && !record.placement) {
           throw conflict(
             ERROR_CODES.CONFLICT,
@@ -247,7 +259,7 @@ documentRoute({
   tags: TAGS,
   summary: 'Save the Data Sheet',
   description:
-    'Needs liability.edit. Dates, limit options, premium lines, every list (with covers added on the go) and the proposal form’s answers. Locked once the RFQ is sent (409). Removing an option or line removes what insurers quoted for it. Audited.',
+    'Needs liability.edit. Dates, limit options, premium lines, every list (with covers added on the go) and the proposal form’s answers. Once the RFQ has gone to an insurer, a change makes it the next version (dataSheetVersion), keeps the one it replaces and clears the sent dates. 409 once the policy is placed. Removing an option or line removes what insurers quoted for it. Audited.',
   request: { params: LiabilityCaseIdParamsSchema, body: json(LiabilityDataSheetInputSchema) },
   responses: { 200: caseResponse, ...errorResponses(400, 401, 403, 404, 409) },
 });
@@ -291,7 +303,21 @@ documentRoute({
   tags: TAGS,
   summary: 'Download the Data Sheet, RFQ, QCR or placement slip',
   description:
-    'Needs liability.export. format=pdf (default) or xlsx. The placement slip needs the placement chosen (409). Audited.',
+    'Needs liability.export. format=pdf (default) or xlsx; version: an earlier version of the Data Sheet. The placement slip needs the placement chosen (409). Audited.',
   request: { params: LiabilityDocumentParamsSchema, query: LiabilityDocumentQuerySchema },
   responses: { 200: { description: 'The document' }, ...errorResponses(401, 403, 404, 409) },
+});
+
+documentRoute({
+  method: 'get',
+  path: '/api/v1/liability/cases/{id}/data-sheet/versions',
+  tags: TAGS,
+  summary: 'The versions of the Data Sheet',
+  description:
+    'Needs liability.view. The current version, and each earlier one with when and by whom it was replaced. A Data Sheet gets its next version when it changes after the RFQ has gone to an insurer.',
+  request: { params: LiabilityCaseIdParamsSchema },
+  responses: {
+    200: { description: 'The versions', ...json(DataSheetVersionsResponseSchema) },
+    ...errorResponses(401, 403, 404),
+  },
 });

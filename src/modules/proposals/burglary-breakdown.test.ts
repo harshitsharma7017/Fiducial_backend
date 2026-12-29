@@ -53,6 +53,7 @@ function caseWith(
     locations,
     fire: {
       groups,
+      extras: [],
       existing: totals.existing ?? null,
       proposed1: totals.proposed1,
       proposed2: totals.proposed2 ?? null,

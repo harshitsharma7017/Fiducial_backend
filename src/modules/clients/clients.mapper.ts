@@ -37,10 +37,12 @@ export function toClientDto(doc: ClientDoc, locationCount: number): Client {
     id: doc._id.toHexString(),
     name: doc.name,
     gstin: doc.gstin,
+    otherGstins: [...(doc.otherGstins ?? [])],
     address: toAddressDto(doc.address),
     contacts: doc.contacts.map(toContactDto),
     natureOfBusiness: doc.natureOfBusiness ?? null,
     occupancy: doc.occupancy ? toOccupancyRefDto(doc.occupancy) : null,
+    otherOccupancies: (doc.otherOccupancies ?? []).map(toOccupancyRefDto),
     // Clients saved before KYC have neither.
     pan: doc.pan ?? null,
     aadhaarMasked: doc.aadhaarLast4 ? maskAadhaar(doc.aadhaarLast4) : null,
@@ -50,11 +52,22 @@ export function toClientDto(doc: ClientDoc, locationCount: number): Client {
   };
 }
 
+/** Every occupancy of a client as the documents print it, the main one first; null: none known. */
+export function occupancyText(
+  client: Pick<ClientDoc, 'occupancy' | 'otherOccupancies'>,
+): string | null {
+  const all = [...(client.occupancy ? [client.occupancy] : []), ...(client.otherOccupancies ?? [])];
+  return all.length > 0
+    ? all.map((item) => `${item.tacCode} — ${item.description}`).join('; ')
+    : null;
+}
+
 /** The fields recorded in audit before/after snapshots for a client. */
 export function toClientAuditView(client: Client) {
   return {
     name: client.name,
     gstin: client.gstin,
+    otherGstins: client.otherGstins,
     address: client.address,
     contacts: client.contacts,
     natureOfBusiness: client.natureOfBusiness,
@@ -62,6 +75,7 @@ export function toClientAuditView(client: Client) {
     // Masked: the audit log never holds the full Aadhaar number.
     aadhaar: client.aadhaarMasked,
     occupancy: client.occupancy,
+    otherOccupancies: client.otherOccupancies,
   };
 }
 

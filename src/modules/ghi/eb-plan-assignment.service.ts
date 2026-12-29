@@ -27,10 +27,12 @@ import { planForAssignment } from '../family-plans/family-plans.service.ts';
 import { buildCensusContext, toEbCensusMember } from './eb-census-context.ts';
 import { GhiCaseModel, type GhiCaseDoc, type PlanAssignmentDoc } from './ghi-case.model.ts';
 import { GhiMemberModel } from './ghi-census.model.ts';
+import { openForRevision } from './eb-revision.service.ts';
 import {
   assertWritable,
   auditCase,
-  isLocked,
+  assertEditable,
+  isIssued,
   loadCase,
   nameOf,
   userNames,
@@ -110,7 +112,7 @@ export const planAudit = (assignment: PlanAssignmentDoc | null | undefined) =>
   assignment ? { code: assignment.code, versionNumber: assignment.versionNumber } : null;
 
 /**
- * Assigns or changes the plan of an unlocked, unplaced case (15.3 to 15.7, 15.9). Every family
+ * Assigns or changes the plan of a case whose terms are not agreed yet (15.3 to 15.7, 15.9). Every family
  * already in the census is checked against the new slots; one that breaks them refuses the change
  * (409, listing employee IDs and rules, no names). The change raises the requirements revision so
  * an RFQ generated before goes out of date (design D11).
@@ -123,18 +125,21 @@ export async function assignPlan(
 ): Promise<void> {
   const doc = await loadCase(caseId, undefined, scope);
   assertWritable(doc);
-  if (isLocked(doc)) {
-    throw conflict(
-      ERROR_CODES.GHI_LOCKED,
-      'The RFQ has gone to an insurer, so the plan can no longer change.',
-    );
-  }
+  assertEditable(doc);
   const found = await planForAssignment(new Types.ObjectId(planId), scope.product, planDateOf(doc));
   if (!found.ok) {
     throw validationError(
       [{ location: 'body', path: 'planId', message: found.reason }],
       found.reason,
     );
+  }
+  // The same plan chosen again on a sent case: the insurers were asked the same, so no new version.
+  if (
+    isIssued(doc) &&
+    doc.planAssignment?.planId.equals(found.plan._id) &&
+    doc.planAssignment.versionNumber === found.version.number
+  ) {
+    return;
   }
   const actorId = new Types.ObjectId(actor.id);
   const assignment = assignmentOf(found.plan, found.version, 'USER', actorId);
@@ -185,12 +190,12 @@ export async function assignPlan(
     }
   }
   await withTransaction(async (session) => {
+    await openForRevision(doc._id, scope, actorId, session);
     const result = await GhiCaseModel.updateOne(
       {
         _id: doc._id,
         requirementsRevision: doc.requirementsRevision,
         stage: { $ne: 'CLOSED' },
-        insurers: { $not: { $elemMatch: { sentAt: { $ne: null } } } },
         placement: { $in: [null] },
       },
       {

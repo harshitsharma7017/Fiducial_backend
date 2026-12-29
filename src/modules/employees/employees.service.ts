@@ -26,7 +26,7 @@ import { ClientModel } from '../clients/client.model.ts';
 import { buildCensusContext, toEbCensusMember } from '../ghi/eb-census-context.ts';
 import { GhiCaseModel, type GhiCaseDoc } from '../ghi/ghi-case.model.ts';
 import { GhiMemberModel, type GhiMemberDoc } from '../ghi/ghi-census.model.ts';
-import { isLocked, type Actor } from '../ghi/ghi-common.ts';
+import { isIssued, isSettled, type Actor } from '../ghi/ghi-common.ts';
 import { productOf, scopeOf, scopedAction } from '../ghi/products/profile.ts';
 import { EmployeeIdentityModel, type EmployeeIdentityDoc } from './employee.model.ts';
 
@@ -56,7 +56,7 @@ async function companyCases(clientId: Types.ObjectId, session?: mongo.ClientSess
 
 const writableCase = (
   item: Pick<GhiCaseDoc, 'stage' | 'insurers' | 'policy' | 'placement'>,
-): boolean => item.stage !== 'CLOSED' && !isLocked(item) && item.policy === null && !item.placement;
+): boolean => item.stage !== 'CLOSED' && !isIssued(item) && !isSettled(item);
 
 export interface IdentityContext {
   identities: Map<string, IdentityDetails & { id: Types.ObjectId }>;

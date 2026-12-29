@@ -1,5 +1,6 @@
-import { WC_TYPES, type WcType } from '../../shared/index.ts';
+import { WC_TYPES, type PrintOptions, type WcType } from '../../shared/index.ts';
 import { Schema, model, type Types } from 'mongoose';
+import { printOptionsSchema } from '../data-sheet-versions/data-sheet-versions.ts';
 
 // A workmen compensation case: the Data Sheet (worker categories, coverage options, clauses,
 // conditions and, on a renewal, the expiring policy) and the insurers' quotes. Amounts are kept
@@ -66,6 +67,10 @@ export interface WcCaseDoc {
   clauses: string[];
   conditions: string[];
   expiringPolicy: WcExpiringPolicyDoc | null;
+  /** What the case prints; missing on older cases (DEFAULT_PRINT_OPTIONS). */
+  print?: PrintOptions;
+  /** One more each time the Data Sheet changes after its RFQ has gone out; 1 when missing. */
+  dataSheetVersion?: number;
   rfqInsurers?: WcRfqInsurerDoc[];
   quotes: WcQuoteDoc[];
   recommendedInsurerId: Types.ObjectId | null;
@@ -163,6 +168,8 @@ const wcCaseSchema = new Schema<WcCaseDoc>(
     clauses: { type: [String], default: [] },
     conditions: { type: [String], default: [] },
     expiringPolicy: { type: expiringSchema, default: null },
+    print: { type: printOptionsSchema, default: undefined },
+    dataSheetVersion: { type: Number, default: undefined, min: 1 },
     rfqInsurers: { type: [rfqInsurerSchema], default: [] },
     quotes: { type: [quoteSchema], default: [] },
     recommendedInsurerId: { type: Schema.Types.ObjectId, ref: 'Insurer', default: null },

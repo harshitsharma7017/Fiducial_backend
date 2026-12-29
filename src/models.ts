@@ -14,6 +14,7 @@ import {
 import { CatalogItemModel } from './modules/catalog/catalog-item.model.ts';
 import { CloudDocumentModel } from './modules/cloud-storage/cloud-document.model.ts';
 import { ChatFileModel, ChatMessageModel, ConversationModel } from './modules/chat/chat.model.ts';
+import { DataSheetVersionModel } from './modules/data-sheet-versions/data-sheet-versions.ts';
 import { DocumentTemplateModel } from './modules/documents/document-template.model.ts';
 import { EmailTemplateModel } from './modules/email-templates/email-template.model.ts';
 import { MailAttachmentModel } from './modules/mail/mail-attachment.model.ts';
@@ -95,6 +96,8 @@ const MODELS = [
   QcrModel,
   RfqStateModel,
   RfqVersionModel,
+  // Earlier versions of revised Data Sheets, of every line: a new collection only.
+  DataSheetVersionModel,
   // Group health (GHI): new collections only; nothing above changes.
   GhiCaseModel,
   GhiMemberModel,

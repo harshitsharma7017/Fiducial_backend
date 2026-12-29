@@ -29,9 +29,12 @@ import { createCaseOf } from './ghi-cases.service.ts';
 import { checkEbAddons } from './eb-addons.ts';
 import { GhiCaseModel, type GhiCaseDoc } from './ghi-case.model.ts';
 import { GhiMemberModel } from './ghi-census.model.ts';
+import { openForRevision } from './eb-revision.service.ts';
 import {
   advanceStage,
   assertEditable,
+  isIssued,
+  sameSheet,
   assertWritable,
   auditCase,
   caseRecordWith,
@@ -216,9 +219,6 @@ export async function listEbCases(
   };
 }
 
-const lockedMessage =
-  'The RFQ has been sent to an insurer, so the Data Sheet can no longer change. Changes after this are endorsements, which are not handled in the app yet.';
-
 /** The Data Sheet fields whose change re-checks the census (sums insured, ages). */
 function censusFields(input: GpaRequirementsInput | GtliRequirementsInput) {
   return JSON.stringify([
@@ -232,7 +232,7 @@ function censusFields(input: GpaRequirementsInput | GtliRequirementsInput) {
 
 /**
  * Saves a GPA or GTLI Data Sheet as a draft (4.7, 5.6): the first save moves the case to Data
- * Sheet (3.2). Refused while the case is locked, closed or placed (4.9, 5.8, 3.11).
+ * Sheet (3.2). Refused once the terms are agreed, or the case closed or placed (4.9, 5.8, 3.11).
  */
 export async function saveEbRequirements(
   scope: CaseScope,
@@ -242,26 +242,23 @@ export async function saveEbRequirements(
 ): Promise<EbCaseRecord> {
   const doc = await loadCase(id, undefined, scope);
   assertWritable(doc);
-  try {
-    assertEditable(doc);
-  } catch {
-    throw conflict(
-      ERROR_CODES.GHI_LOCKED,
-      doc.stage === 'CLOSED' ? 'This case is closed.' : lockedMessage,
-    );
-  }
+  assertEditable(doc);
   const actorId = new Types.ObjectId(actor.id);
   const previous = doc.requirements as unknown as GpaRequirementsInput | GtliRequirementsInput;
   input = { ...input, addons: await checkEbAddons(input.addons, previous.addons) };
+  // The insurers have this Data Sheet: saving it as it is makes no new version.
+  if (isIssued(doc) && sameSheet(doc.requirements, input as unknown as typeof doc.requirements)) {
+    return getEbCase(scope, id);
+  }
   const affectsCensus = censusFields(previous) !== censusFields(input);
   await withTransaction(async (session) => {
+    await openForRevision(doc._id, scope, actorId, session);
     const result = await GhiCaseModel.updateOne(
       {
         _id: doc._id,
         requirementsRevision: doc.requirementsRevision,
         stage: { $ne: 'CLOSED' },
         placement: { $in: [null] },
-        insurers: { $not: { $elemMatch: { sentAt: { $ne: null } } } },
       },
       {
         $set: {
@@ -276,11 +273,6 @@ export async function saveEbRequirements(
       { session },
     );
     if (result.modifiedCount === 0) {
-      const current = await loadCase(id, session, scope);
-      assertWritable(current);
-      if (current.insurers.some((insurer) => insurer.sentAt !== null)) {
-        throw conflict(ERROR_CODES.GHI_LOCKED, lockedMessage);
-      }
       throw conflict(
         ERROR_CODES.CONFLICT,
         'Someone else saved this Data Sheet meanwhile. Reload it and make your change again.',

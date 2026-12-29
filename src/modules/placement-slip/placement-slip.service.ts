@@ -150,13 +150,14 @@ async function load(
       section.code === 'FIRE' && accepted?.withTerrorism === false
         ? (str(section.premiumWithoutTerrorism) ?? str(section.premium))
         : str(section.premium);
-    if (premium === null) return [];
     const asked = expected.find((item) => item.code === section.code);
+    // Left out of the Data Sheet since: not in the premium accepted either.
+    if (premium === null || !asked) return [];
     return [
       {
         code: section.code as PlacementSlip['sections'][number]['code'],
-        name: asked?.name ?? section.code,
-        sumInsured: str(section.sumInsured) ?? asked?.sumInsured ?? null,
+        name: asked.name,
+        sumInsured: str(section.sumInsured) ?? asked.sumInsured,
         premium,
       },
     ];

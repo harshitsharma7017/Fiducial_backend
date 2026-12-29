@@ -144,9 +144,18 @@ describe('client master (M-1)', () => {
   });
 
   it('allows any number of clients without a GSTIN', async () => {
-    const a = await createClient(newClient({ gstin: '' }));
-    const b = await createClient(newClient({ gstin: null }));
+    const a = await createClient(newClient({ gstin: '', pan: 'AAAPL1234C' }));
+    const b = await createClient(newClient({ gstin: null, pan: 'AAAPL1234D' }));
     expect([a.gstin, b.gstin]).toEqual([null, null]);
+  });
+
+  it('needs the GSTIN of a new client, or its PAN when it has none', async () => {
+    const response = await request(app)
+      .post('/api/v1/clients')
+      .set(bearer(managerToken))
+      .send(newClient({ gstin: '' }))
+      .expect(400);
+    expect(response.body.details).toEqual([expect.objectContaining({ path: 'gstin' })]);
   });
 
   it('needs an occupancy code from the active master', async () => {

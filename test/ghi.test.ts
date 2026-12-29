@@ -1060,7 +1060,7 @@ describe('RFQ (G5)', () => {
     expect(transport.sent[0]?.subject).toMatch(/Request for quotation: Acme Health Group Pvt Ltd/);
     const statuses = sent.body.case.insurers.map((insurer: { status: string }) => insurer.status);
     expect(statuses).toEqual(['SENT', 'SENT', 'SENT', 'SENT', 'NOT_SENT']);
-    expect(sent.body.case.locked).toBe(true);
+    expect(sent.body.case).toMatchObject({ issued: true, locked: false, dataSheetVersion: 1 });
 
     await request(app).post(c('/rfq/email')).set(bearer(manager)).send(body).expect(200);
     expect(transport.calls).toBe(5);
@@ -1083,26 +1083,13 @@ describe('RFQ (G5)', () => {
     ]);
   });
 
-  it('locks the Data Sheet and census once the RFQ is out', async () => {
-    const locked = await request(app)
+  it('keeps the RFQ as sent when the Data Sheet is saved unchanged', async () => {
+    const saved = await request(app)
       .put(c('/requirements'))
       .set(bearer(manager))
       .send(requirements())
-      .expect(409);
-    expect(locked.body.code).toBe('GHI_LOCKED');
-    await request(app)
-      .post(c('/members'))
-      .set(bearer(manager))
-      .send({
-        employeeId: 'E077',
-        name: 'Late Joiner',
-        gender: 'MALE',
-        dateOfBirth: '1990-01-01',
-        relationship: 'SELF',
-        dateOfJoining: '',
-        sumInsured: '300000',
-      })
-      .expect(409);
+      .expect(200);
+    expect(saved.body).toMatchObject({ issued: true, dataSheetVersion: 1, stage: 'RFQ' });
   });
 });
 

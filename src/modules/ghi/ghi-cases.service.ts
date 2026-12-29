@@ -35,10 +35,14 @@ import { usersWithPermission } from '../roles/roles.service.ts';
 import { UserModel } from '../users/user.model.ts';
 import { initialAssignment, planAudit } from './eb-plan-assignment.service.ts';
 import { gmcFamilyCover } from './products/gmc.ts';
+import { openForRevision } from './eb-revision.service.ts';
 import { GMC_SCOPE, scopeOf, type CaseScope } from './products/profile.ts';
 import {
   advanceStage,
   assertEditable,
+  isIssued,
+  isSettled,
+  sameSheet,
   assertOpen,
   assertWritable,
   auditCase,
@@ -114,6 +118,32 @@ function emptyRequirementsOf(product: EbProduct) {
 }
 
 /**
+ * The Data Sheet a renewal or roll over starts with (client review, 28 Dec 2026): the coverages of
+ * the client's last case of the product, so the RFQ asks for what the client has now unless staff
+ * change it. The headcount, claims and age date are the new year's, and stay blank. Null when the
+ * client has no earlier case here.
+ */
+async function lastCoverages(product: EbProduct, clientId: Types.ObjectId) {
+  const last = await GhiCaseModel.findOne(
+    {
+      clientId,
+      requirementsSaved: true,
+      // Cases from before GPA and GTLI carry no product: they are all GMC.
+      product: product === 'GMC' ? { $in: ['GMC', null] } : product,
+    },
+    { reference: 1, requirements: 1 },
+  )
+    .sort({ _id: -1 })
+    .lean();
+  if (!last) return null;
+  const { employeeCount, claims, ageReferenceDate } = emptyRequirementsOf(product);
+  return {
+    reference: last.reference,
+    requirements: { ...last.requirements, employeeCount, claims, ageReferenceDate },
+  };
+}
+
+/**
  * Creates a GMC, GPA or GTLI case (Requirement 1). The company and staff are checked before the
  * transaction, so a refused request takes no reference number (1.9). The reference continues the
  * product's own yearly series (1.6, 16.8). The plan comes from the company's default, else GTLI
@@ -135,6 +165,7 @@ export async function createCaseOf(
   const scope = scopeOf(product);
   // The case keeps the GST rate in force today, as a Property proposal does (M-8).
   const gstRatePercent = await taxRatePercentOn('GST', istDay(now), options.defaultGstRatePercent);
+  const last = continuesPolicy(input.type) ? await lastCoverages(product, client._id) : null;
   return withTransaction(async (session) => {
     const reference = await nextReference(product, session);
     const planAssignment = await initialAssignment(
@@ -160,7 +191,7 @@ export async function createCaseOf(
           existingInsurer: input.existingInsurer,
           existingPolicyNumber: input.existingPolicyNumber,
           gstRatePercent: toDecimal128(gstRatePercent),
-          requirements: emptyRequirementsOf(product),
+          requirements: last?.requirements ?? emptyRequirementsOf(product),
           requirementsSaved: false,
           requirementsRevision: 0,
           censusRevision: 0,
@@ -174,6 +205,15 @@ export async function createCaseOf(
               actorId: userId,
               message: `${product === 'GMC' ? 'Group health' : EB_PRODUCT_NAMES[product]} ${GHI_CASE_TYPE_LABELS[input.type].toLowerCase()} case created for ${client.name}`,
             },
+            ...(last
+              ? [
+                  {
+                    at: now,
+                    actorId: userId,
+                    message: `Coverages carried over from ${last.reference}; check them on the Data Sheet`,
+                  },
+                ]
+              : []),
             ...(planAssignment
               ? [
                   {
@@ -321,12 +361,15 @@ export async function updateCaseOf(
     });
   }
   if (issues.length > 0) throw validationError(issues);
-  // The policy start can be the age reference date: once the RFQ is out it stays as sent.
-  if (doc.policyStart !== input.policyStart && !doc.requirements.ageReferenceDate)
-    assertEditable(doc);
+  // The policy start can be the age reference date: once the terms are agreed it stays.
+  const startChanged = doc.policyStart !== input.policyStart;
+  if (startChanged && !doc.requirements.ageReferenceDate) assertEditable(doc);
+  // The insurers were asked for this period: a change after the RFQ went out is a revision.
+  const revises = (startChanged || doc.policyEnd !== input.policyEnd) && !isSettled(doc);
   if (input.ownerId !== doc.ownerId.toHexString()) await assertOwner(input.ownerId, scope.product);
   const actorId = new Types.ObjectId(actor.id);
   await withTransaction(async (session) => {
+    if (revises) await openForRevision(doc._id, scope, actorId, session);
     const updated = await GhiCaseModel.findOneAndUpdate(
       { _id: doc._id, stage: { $ne: 'CLOSED' } },
       {
@@ -339,9 +382,7 @@ export async function updateCaseOf(
           existingPolicyNumber: input.existingPolicyNumber,
           updatedBy: actorId,
           // The age reference date may follow the policy start: the census is checked again.
-          ...(doc.policyStart !== input.policyStart
-            ? { censusRevision: doc.censusRevision + 1 }
-            : {}),
+          ...(startChanged ? { censusRevision: doc.censusRevision + 1 } : {}),
         },
         $push: { activity: { at: new Date(), actorId, message: 'Case details changed' } },
       },
@@ -436,6 +477,8 @@ export async function saveRequirements(
       },
     ]);
   }
+  // The insurers have this Data Sheet: saving it as it is makes no new version.
+  if (isIssued(doc) && sameSheet(doc.requirements, input)) return getCase(id);
   const actorId = new Types.ObjectId(actor.id);
   const affectsCensus =
     JSON.stringify([
@@ -453,13 +496,13 @@ export async function saveRequirements(
       input.ageReferenceDate,
     ]);
   await withTransaction(async (session) => {
-    // Guarded: no concurrent save (same revision), still open, and no RFQ sent meanwhile.
+    await openForRevision(doc._id, GMC_SCOPE, actorId, session);
+    // Guarded: no concurrent save (same revision), and still open.
     const result = await GhiCaseModel.updateOne(
       {
         _id: doc._id,
         requirementsRevision: doc.requirementsRevision,
         stage: { $ne: 'CLOSED' },
-        insurers: { $not: { $elemMatch: { sentAt: { $ne: null } } } },
       },
       {
         $set: {
@@ -473,7 +516,6 @@ export async function saveRequirements(
       },
       { session },
     );
-    if (result.modifiedCount === 0) assertEditable(await loadCase(id, session));
     if (result.modifiedCount === 0) {
       throw conflict(
         ERROR_CODES.CONFLICT,
@@ -617,8 +659,6 @@ export async function declineInsurerOf(
     throw validationError([
       { location: 'params', path: 'insurerId', message: 'This insurer is not on the case' },
     ]);
-  if (item.status === 'NOT_SENT')
-    throw conflict(ERROR_CODES.CONFLICT, 'Send the RFQ to this insurer first.');
   const actorId = new Types.ObjectId(actor.id);
   const names = await insurerNames([item.insurerId]);
   await withTransaction(async (session) => {

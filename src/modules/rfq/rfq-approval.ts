@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PRINT_OPTIONS,
   ERROR_CODES,
   RFQ_VERSION_STATUS_LABELS,
   RoleSchema,
@@ -18,6 +19,45 @@ import { RfqStateModel, RfqVersionModel, type RfqVersionDoc } from './rfq.model.
 // RFQ's edits unchanged since that version was generated. Sending, marking sent and reminders
 // that carry the RFQ all ask here, and attach that version's files.
 
+/**
+ * The value without what was added on 28 Dec 2026 while it is unused: an RFQ approved before
+ * then stays approved, as nothing it prints has changed.
+ */
+function withoutUnused(record: Partial<ProposalRecord>) {
+  const isUnused = (value: unknown) =>
+    value === null || value === undefined || (Array.isArray(value) && value.length === 0);
+  const drop = <T extends object>(value: T, keys: readonly string[]) =>
+    Object.fromEntries(
+      Object.entries(value).filter(([key, item]) => !(keys.includes(key) && isUnused(item))),
+    );
+  // The lowest premium is printed on the QCR only.
+  const { lowestPremium: _qcrOnly, ...print } = record.print ?? DEFAULT_PRINT_OPTIONS;
+  const changedPrint = Object.entries(print).filter(
+    ([key, on]) => on !== DEFAULT_PRINT_OPTIONS[key as keyof typeof print],
+  );
+  return {
+    ...record,
+    print: changedPrint.length > 0 ? changedPrint : undefined,
+    existing: record.existing
+      ? record.existing.source === 'POLICY_SOFTWARE'
+        ? // Its premium is the policy's, which is in the fingerprint already.
+          (({ netPremium: _n, premiumInclGst: _p, claims: _c, changes: _x, ...rest }) => rest)(
+            record.existing,
+          )
+        : drop(record.existing, ['netPremium', 'premiumInclGst', 'claims', 'changes'])
+      : record.existing,
+    fire: record.fire ? drop(record.fire, ['extras']) : undefined,
+    locations: record.locations?.map((location) => drop(location, ['extras'])),
+    sections: record.sections?.map((section) =>
+      drop(
+        // Burglary's split follows its Fire contents, which are in the record already.
+        section.code === 'BURGLARY' && section.basis ? { ...section, byLocation: [] } : section,
+        ['basis2', 'existingBasis', 'byLocation', 'floater'],
+      ),
+    ),
+  };
+}
+
 /** What the RFQ is made from: the case as the RFQ prints it, and the edits. Not who it went to. */
 export function rfqFingerprint(record: ProposalRecord, edits: RfqEdits): string {
   const {
@@ -27,6 +67,8 @@ export function rfqFingerprint(record: ProposalRecord, edits: RfqEdits): string 
     nextStage: _nextStage,
     closedReason: _closedReason,
     locked: _locked,
+    issued: _issued,
+    dataSheetVersion: _dataSheetVersion,
     missing: _missing,
     updatedAt: _updatedAt,
     existingPolicyLookup: _lookup,
@@ -35,7 +77,7 @@ export function rfqFingerprint(record: ProposalRecord, edits: RfqEdits): string 
   } = record;
   const policy = existingPolicy ? { ...existingPolicy, fetchedAt: null } : null;
   return createHash('sha256')
-    .update(JSON.stringify({ content, policy, edits }))
+    .update(JSON.stringify({ content: withoutUnused(content), policy, edits }))
     .digest('hex')
     .slice(0, 32);
 }

@@ -299,11 +299,12 @@ describe('a third proposed Fire option and covers added on the case', () => {
     // Money is quoted at its Option 1 figure in Option 3.
     const money3 = rowsOf(premium).find((line) => line.row > caption!.row && line.text === 'Money');
     expect(premium.getCell(money3!.row, 4).value).toBe(500000);
-    // Every block quoted ends with the totals with terrorism, then without.
+    // Every block quoted ends with its totals. Terrorism is not asked for on this case, so no
+    // band with it is printed (client review, 28 Dec 2026).
     const labels = rowsOf(premium)
       .filter((line) => !premium.getRow(line.row).hidden)
       .map((line) => line.text);
-    expect(labels.filter((text) => text === 'With Terrorism')).toHaveLength(3);
+    expect(labels.filter((text) => text === 'With Terrorism')).toHaveLength(0);
     expect(labels.filter((text) => text === 'Without Terrorism')).toHaveLength(3);
     // The template's print area stopped above its third block: it reaches it now.
     const area = /:[A-Z]+(\d+)$/.exec(premium.pageSetup.printArea ?? '');
@@ -319,8 +320,14 @@ describe('a third proposed Fire option and covers added on the case', () => {
     expect([4, 5, 6].map((column) => schedule.getCell(stocks!.row, column).value)).toEqual([
       60000000, 70000000, 80000000,
     ]);
-    // Fire's covers asked for: a green tick in each option column, including the case's own.
-    for (const cover of ['Earthquake', 'Loss of rent']) {
+    // The case's own cover is in the attached add-on list, not among the schedule's perils.
+    expect(
+      workbook.worksheets.some((sheet) =>
+        JSON.stringify(sheet.getSheetValues()).includes('Loss of rent'),
+      ),
+    ).toBe(true);
+    // Fire's perils asked for: a green tick in each option column.
+    for (const cover of ['Earthquake']) {
       const row = rowOf(schedule, cover, 2);
       expect(schedule.getRow(row).hidden).toBeFalsy();
       expect([4, 5, 6].map((column) => schedule.getCell(row, column).value)).toEqual([
@@ -406,11 +413,8 @@ describe('the QCR (client review, 27 Oct 2026)', () => {
     expect(note).toBe(recommendation + 1);
     expect(premium.getCell(note, 1).fill).toMatchObject({ fgColor: { argb: NOTE_FILL_ARGB } });
     const notes = [note + 1, note + 2, note + 3].map((row) => premium.getCell(row, 1).text);
-    expect(notes).toEqual([
-      'Notes for the insurers: Please quote with and without terrorism.',
-      NOTE,
-      '',
-    ]);
+    // The case's note to the insurers is on the RFQ, not here (client review, 28 Dec 2026).
+    expect(notes).toEqual([NOTE, '', '']);
     expect(rowsOf(workbook.getWorksheet('schedule')!).map((line) => line.text)).not.toContain(
       'NOTE:',
     );
@@ -436,10 +440,7 @@ describe('the QCR (client review, 27 Oct 2026)', () => {
     expect(premium.getCell(note, 1).value).toBe('NOTE:');
     expect(premium.getCell(note, 1).fill).toMatchObject({ fgColor: { argb: NOTE_FILL_ARGB } });
     const lines = [1, 2].map((offset) => premium.getCell(note + offset, 1).text);
-    expect(lines).toEqual([
-      'Notes for the insurers: Please quote with and without terrorism.',
-      NOTE,
-    ]);
+    expect(lines).toEqual([NOTE, '']);
     // The template's own note rows further down are left out; the notes are printed.
     const shownNotes = rowsOf(premium).filter(
       (line) => line.text === 'NOTE:' && !premium.getRow(line.row).hidden,

@@ -53,6 +53,7 @@ export * from './masters.ts';
 export * from './permissions.ts';
 export * from './placement-slip.ts';
 export * from './coverage-confirmation.ts';
+export * from './print-options.ts';
 export * from './proposals.ts';
 export * from './qcr.ts';
 export * from './renewal-analysis.ts';

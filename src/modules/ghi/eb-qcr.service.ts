@@ -28,13 +28,17 @@ import type { MailTransport } from '../mail/transport.ts';
 import { toEbCaseRecord } from './eb-cases.service.ts';
 import { gpaRequirementsOf, gtliRequirementsOf } from './eb-census-context.ts';
 import { ebQcrDocument } from './eb-documents.ts';
-import { summaryOf } from './eb-members.service.ts';
+import { caseAtSheet, summaryAtSheet } from './eb-revision.service.ts';
 import { ebDeviations, ebQuoteViews, ebRequirementsOf } from './eb-quotes.service.ts';
 import { ebQuoteOptionPremiums, lowestByEbOption } from './eb-calc.ts';
 import { GhiCaseModel, type GhiCaseDoc } from './ghi-case.model.ts';
 import {
   advanceStage,
+  assertRfqMade,
   assertWritable,
+  isSheetRevised,
+  qcrSheetVersion,
+  sheetVersionOf,
   auditCase,
   insurerNames,
   loadCase,
@@ -180,9 +184,13 @@ async function storedQuotes(doc: GhiCaseDoc, qcr: GhiQcrDoc): Promise<GhiQuoteDo
   });
 }
 
-/** A submitted or approved QCR whose quotes are no longer each insurer's latest is void (8.4). */
+/**
+ * A submitted or approved QCR whose quotes are no longer each insurer's latest, or whose Data Sheet
+ * was revised, is void (8.4).
+ */
 async function isOutOfDate(doc: GhiCaseDoc, qcr: GhiQcrDoc): Promise<boolean> {
   if (qcr.status !== 'SUBMITTED' && qcr.status !== 'APPROVED') return false;
+  if (isSheetRevised(doc, qcr)) return true;
   const current = (await currentCandidates(doc)).map((quote) => quote._id.toHexString()).sort();
   const stored = qcr.quoteIds.map((id) => id.toHexString()).sort();
   return current.length !== stored.length || current.some((id, index) => id !== stored[index]);
@@ -191,8 +199,11 @@ async function isOutOfDate(doc: GhiCaseDoc, qcr: GhiQcrDoc): Promise<boolean> {
 async function qcrView(doc: GhiCaseDoc, qcr: GhiQcrDoc, latestId: string | null): Promise<EbQcr> {
   const quotes = await storedQuotes(doc, qcr);
   const recommended = qcr.recommendedInsurerId?.toHexString() ?? null;
+  // What was submitted is shown against the Data Sheet it was made on, revised since or not.
+  const latest = latestId === qcr._id.toHexString();
+  const dataSheetVersion = qcrSheetVersion(doc, qcr, latest);
   const content = await contentOf(
-    doc,
+    await caseAtSheet(doc, dataSheetVersion),
     quotes,
     recommended,
     qcr.remarks,
@@ -210,7 +221,8 @@ async function qcrView(doc: GhiCaseDoc, qcr: GhiQcrDoc, latestId: string | null)
     id: qcr._id.toHexString(),
     version: qcr.version,
     status: qcr.status,
-    latest: latestId === qcr._id.toHexString(),
+    latest,
+    dataSheetVersion,
     outOfDate,
     fingerprint: content.fingerprint,
     columns: content.columns,
@@ -368,10 +380,14 @@ export async function createEbQcr(
 ): Promise<EbQcr> {
   const doc = await loadCase(id, undefined, scope);
   assertBeforeDecision(doc);
-  if (stageIndex(doc.stage) < stageIndex('QCR')) {
-    throw conflict(ERROR_CODES.EB_STAGE, 'Record at least one insurer’s quote first.');
-  }
   const candidates = await currentCandidates(doc);
+  // A quote recorded before the Data Sheet was revised can still stand: only its RFQ is needed.
+  if (stageIndex(doc.stage) < stageIndex('QCR')) {
+    if (candidates.length === 0) {
+      throw conflict(ERROR_CODES.EB_STAGE, 'Record at least one insurer’s quote first.');
+    }
+    assertRfqMade(doc);
+  }
   if (candidates.length === 0) {
     throw conflict(
       ERROR_CODES.QCR_INCOMPLETE,
@@ -416,6 +432,7 @@ export async function createEbQcr(
           version,
           status: 'DRAFT',
           quoteIds: candidates.map((quote) => quote._id),
+          dataSheetVersion: sheetVersionOf(doc),
           recommendedInsurerId: input.recommendedInsurerId
             ? new Types.ObjectId(input.recommendedInsurerId)
             : null,
@@ -432,6 +449,7 @@ export async function createEbQcr(
       { session },
     );
     if (!qcr) throw new Error('QCR was not saved');
+    await advanceStage(doc._id, 'QCR', actorId, session);
     await GhiCaseModel.updateOne(
       { _id: doc._id },
       {
@@ -504,6 +522,7 @@ export async function updateEbQcr(
           status: 'DRAFT',
           decision: null,
           quoteIds: candidates.map((quote) => quote._id),
+          dataSheetVersion: sheetVersionOf(doc),
           recommendedInsurerId: input.recommendedInsurerId
             ? new Types.ObjectId(input.recommendedInsurerId)
             : null,
@@ -546,6 +565,7 @@ export async function submitEbQcr(
   const qcr = await loadLatestEbQcr(doc, qcrId);
   if (qcr.status !== 'DRAFT')
     throw conflict(ERROR_CODES.CONFLICT, `QCR v${qcr.version} is not a draft.`);
+  assertRfqMade(doc);
   const candidates = await currentCandidates(doc);
   if (candidates.length === 0) {
     throw conflict(
@@ -572,6 +592,7 @@ export async function submitEbQcr(
         $set: {
           status: 'SUBMITTED',
           quoteIds: candidates.map((quote) => quote._id),
+          dataSheetVersion: sheetVersionOf(doc),
           recommendedInsurerId: keepRecommendation ? qcr.recommendedInsurerId : null,
           fingerprint: content.fingerprint,
           submitted: { at: new Date(), by: actorId },
@@ -696,7 +717,11 @@ export async function decideEbQcr(
 }
 
 async function qcrFileOf(doc: GhiCaseDoc, qcr: EbQcr, format: 'xlsx' | 'pdf') {
-  const model = ebQcrDocument(await toEbCaseRecord(doc), qcr, await summaryOf(doc));
+  const model = ebQcrDocument(
+    await toEbCaseRecord(await caseAtSheet(doc, qcr.dataSheetVersion)),
+    qcr,
+    await summaryAtSheet(doc, qcr.dataSheetVersion),
+  );
   return format === 'pdf'
     ? {
         fileName: `${model.fileBase}.pdf`,

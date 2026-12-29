@@ -314,6 +314,7 @@ describe('A4: QCR approval and client decision notify the case owner', () => {
         name: 'Notify QCR Mills',
         // No GSTIN: the case-level unique GSTIN is already used by the first client in this file.
         gstin: null,
+        pan: 'AAAPL1234C',
         address: {
           line1: '2 Rd',
           line2: '',

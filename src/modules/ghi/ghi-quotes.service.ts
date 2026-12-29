@@ -150,12 +150,6 @@ async function checkQuote(
       { location: 'body', path: 'insurerId', message: 'Choose an insurer on this case' },
     ]);
   }
-  if (item.status === 'NOT_SENT') {
-    throw conflict(
-      ERROR_CODES.CONFLICT,
-      'Send the RFQ to this insurer before recording its quote.',
-    );
-  }
   if (doc.finalQcr) {
     throw conflict(
       ERROR_CODES.CONFLICT,
@@ -356,6 +350,9 @@ export async function updateQuote(
 ): Promise<GhiQuote> {
   const doc = await loadCase(id);
   assertOpen(doc);
+  if (input.finalize && stageIndex(doc.stage) < stageIndex('RFQ')) {
+    throw conflict(ERROR_CODES.CONFLICT, 'Generate and send the RFQ before recording quotes.');
+  }
   const draft = await loadDraft(doc, quoteId);
   await checkQuote(doc, draft.insurerId, input, draft._id);
   const actorId = new Types.ObjectId(actor.id);

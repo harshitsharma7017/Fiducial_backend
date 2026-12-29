@@ -40,7 +40,7 @@ const conditions = (grouped: [string | null, (string | [string, string])[]][]) =
   return grouped.flatMap(([group, rows]) =>
     rows.map((row): SpecialtyCondition => {
       const [label, detail] = typeof row === 'string' ? [row, null] : row;
-      return { id: `k${(index += 1)}`, group, label, detail };
+      return { id: `k${(index += 1)}`, group, label, detail, existing: true, proposed: true };
     }),
   );
 };

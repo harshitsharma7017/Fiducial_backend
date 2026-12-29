@@ -20,9 +20,11 @@ import {
   type FireGroup,
   type FireItemKey,
   type OtherSection,
+  type PrintOptions,
   type ProposalStage,
 } from '../../shared/index.ts';
 import { Schema, model, type Types } from 'mongoose';
+import { printOptionsSchema } from '../data-sheet-versions/data-sheet-versions.ts';
 
 type Money = Types.Decimal128 | null;
 
@@ -48,6 +50,8 @@ export interface ProposalLocationDoc {
   /** D1: the location's buildings (any number); missing on proposals saved before D1. */
   buildings?: BuildingDoc[];
   fire: FireItemDoc[];
+  /** The sum insured here of the Fire items added on the case (fireExtras), by id. */
+  extras?: Array<{ id: string; amount: Money }>;
   hypothecation: string | null;
   openStock: string | null;
   /** Missing when empty (Mongoose drops empty objects in nested documents). */
@@ -66,6 +70,8 @@ export interface ProposalInsurerDoc {
   sentBy: Types.ObjectId | null;
   /** The quote due date given to this insurer (YYYY-MM-DD). */
   dueDate?: string | null;
+  /** The Data Sheet version it was sent, or answered on; missing: 1. */
+  dataSheetVersion?: number;
   reminderCount?: number;
   lastRemindedAt?: Date | null;
   response?: {
@@ -125,6 +131,21 @@ export interface ExistingFiguresDoc {
     sumInsured: Money;
     lines: Array<{ key: string; value: Types.Decimal128 }>;
   }>;
+  /** The expiring policy's premium, claims and changes; missing on older proposals. */
+  netPremium?: Money;
+  premiumInclGst?: Money;
+  claims?: string | null;
+  changes?: string | null;
+}
+
+/** A Fire item added after item 7, with its own description (28 Dec 2026). */
+export interface FireExtraDoc {
+  id: string;
+  description: string;
+  existing: Money;
+  option1: Money;
+  option2: Money;
+  option3: Money;
 }
 
 export interface CoverDoc {
@@ -144,6 +165,8 @@ export interface ProposalDoc {
   /** Moved to the Deleted bin (kept, hidden everywhere until restored); null when live. */
   deleted?: { at: Date; by: Types.ObjectId } | null;
   clientId: Types.ObjectId;
+  /** The client's GST registration the policy is for, when not its main one. */
+  gstin?: string | null;
   ownerId: Types.ObjectId;
   /** Dates as YYYY-MM-DD (India time), never shifted by time zones. */
   dueDate: string;
@@ -173,6 +196,12 @@ export interface ProposalDoc {
    * renewals saved before this field existed (falls back to the location sum).
    */
   fireOption1?: Array<{ group: FireGroup; amount: Money }>;
+  /** Fire items added on the case; missing when there are none. */
+  fireExtras?: FireExtraDoc[];
+  /** What the case prints; missing on older proposals (DEFAULT_PRINT_OPTIONS). */
+  print?: PrintOptions;
+  /** The Data Sheet's version; missing means 1. Earlier versions are in data_sheet_versions. */
+  dataSheetVersion?: number;
   sections: Array<{
     code: OtherSection;
     included: boolean;
@@ -184,6 +213,12 @@ export interface ProposalDoc {
     lines2?: Array<{ key: string; value: Types.Decimal128 }>;
     /** Burglary and Burglary Floater: the basis (C-3). */
     basis?: BurglaryBasis | null;
+    basis2?: BurglaryBasis | null;
+    existingBasis?: BurglaryBasis | null;
+    /** The sum insured split by risk location. */
+    byLocation?: Array<{ locationId: Types.ObjectId; amount: Types.Decimal128 }>;
+    /** The places a floater covers. */
+    floater?: Array<{ address: string; pincode: string | null; sumInsured: Money }>;
     /** The section's add-on covers asked for (C-6). */
     covers?: CoverDoc[];
     /** The annexure grid (ANNEXURE_SECTIONS); missing on older proposals. */
@@ -252,6 +287,7 @@ const proposalSchema = new Schema<ProposalDoc>(
       default: null,
     },
     clientId: { type: Schema.Types.ObjectId, ref: 'Client', required: true },
+    gstin: { type: String, default: undefined },
     ownerId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     dueDate: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
     policyStart: { type: String, default: null },
@@ -320,6 +356,10 @@ const proposalSchema = new Schema<ProposalDoc>(
             ),
           ],
           fireTotal: money,
+          netPremium: money,
+          premiumInclGst: money,
+          claims: text,
+          changes: text,
           sections: [
             new Schema(
               {
@@ -378,6 +418,10 @@ const proposalSchema = new Schema<ProposalDoc>(
               noId,
             ),
           ],
+          extras: {
+            type: [new Schema({ id: { type: String, required: true }, amount: money }, noId)],
+            default: undefined,
+          },
           hypothecation: text,
           openStock: text,
           risk: { type: Schema.Types.Mixed, default: {} },
@@ -409,6 +453,27 @@ const proposalSchema = new Schema<ProposalDoc>(
       ],
       default: undefined,
     },
+    fireExtras: {
+      type: [
+        new Schema(
+          {
+            id: { type: String, required: true },
+            description: { type: String, required: true },
+            existing: money,
+            option1: money,
+            option2: money,
+            option3: money,
+          },
+          noId,
+        ),
+      ],
+      default: undefined,
+    },
+    print: {
+      type: printOptionsSchema,
+      default: undefined,
+    },
+    dataSheetVersion: { type: Number, default: undefined, min: 1 },
     sections: [
       new Schema(
         {
@@ -419,6 +484,29 @@ const proposalSchema = new Schema<ProposalDoc>(
           lines: [lineSchema()],
           lines2: { type: [lineSchema()], default: undefined },
           basis: { type: String, enum: [...BURGLARY_BASES, null], default: undefined },
+          basis2: { type: String, enum: [...BURGLARY_BASES, null], default: undefined },
+          existingBasis: { type: String, enum: [...BURGLARY_BASES, null], default: undefined },
+          byLocation: {
+            type: [
+              new Schema(
+                {
+                  locationId: { type: Schema.Types.ObjectId, required: true },
+                  amount: { type: Schema.Types.Decimal128, required: true },
+                },
+                noId,
+              ),
+            ],
+            default: undefined,
+          },
+          floater: {
+            type: [
+              new Schema(
+                { address: { type: String, required: true }, pincode: text, sumInsured: money },
+                noId,
+              ),
+            ],
+            default: undefined,
+          },
           covers: { type: [coverSchema()], default: undefined },
           annexure: [
             new Schema(
@@ -463,6 +551,7 @@ const proposalSchema = new Schema<ProposalDoc>(
           sentAt: { type: Date, default: null },
           sentBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
           dueDate: { type: String, default: null },
+          dataSheetVersion: { type: Number, default: undefined, min: 1 },
           reminderCount: { type: Number, default: 0, min: 0 },
           lastRemindedAt: { type: Date, default: null },
           response: {

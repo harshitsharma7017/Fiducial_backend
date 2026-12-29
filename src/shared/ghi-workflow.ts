@@ -117,6 +117,11 @@ export const GhiDecisionRequestSchema = z
   });
 export type GhiDecisionRequest = z.infer<typeof GhiDecisionRequestSchema>;
 
+/** The Data Sheet's download: the current version unless an earlier one is named. */
+export const EbDataSheetQuerySchema = z.strictObject({
+  format: FormatSchema.default('pdf'),
+  version: z.coerce.number().int().min(1).optional(),
+});
 export const GhiDocumentQuerySchema = z.strictObject({ format: FormatSchema.default('xlsx') });
 /** An RFQ file as generated: the latest version unless one is named. */
 export const GhiRfqDocumentQuerySchema = z.strictObject({
@@ -486,6 +491,10 @@ export const GhiQcrSchema = z.object({
   status: z.enum(GHI_QCR_STATUSES),
   /** The newest QCR version; older ones are kept as history. */
   latest: z.boolean(),
+  /** The Data Sheet version it compares the quotes with. */
+  dataSheetVersion: z.number().int().min(1),
+  /** The Data Sheet was revised after it was submitted or approved: void, kept as history. */
+  outOfDate: z.boolean(),
   columns: z.array(
     z.object({
       quoteId: ObjectIdSchema,

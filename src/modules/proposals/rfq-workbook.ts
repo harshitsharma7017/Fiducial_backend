@@ -3,6 +3,7 @@ import {
   formatIndianNumber,
   wholeRupees,
   ADDON_LIST_LABELS,
+  BURGLARY_BASES,
   BURGLARY_BASIS_LABELS,
   DEFAULT_FIRE_COVERS,
   FIRE_GROUP_LABELS,
@@ -18,12 +19,12 @@ import {
   isAnnexureSection,
   isSectionShown,
   rfqAttributionRows,
+  sectionNamed,
   type AnnexureColumn,
   type AnnexureSection,
   type RfqAttribution,
   type SectionWithLines,
   formatDate,
-  productRangeText,
   quoteOptionsOf,
   type CatalogItem,
   type Cover,
@@ -32,10 +33,12 @@ import {
 } from '../../shared/index.ts';
 import ExcelJS from 'exceljs';
 import type { ClientDoc } from '../clients/client.model.ts';
+import { occupancyText } from '../clients/clients.mapper.ts';
 import {
   BURGLARY_CONTENTS_LABEL,
   STOCK_TOTAL_LABEL,
   burglaryContentsLines,
+  measure,
 } from './burglary-breakdown.ts';
 import {
   COVER_TICK,
@@ -76,6 +79,79 @@ const amount = (value: string | null) => (value === null ? null : Number(value))
 /** A figure worth printing: documents leave out what is blank or zero. */
 export const filled = (value: string | null | undefined): value is string =>
   value !== null && value !== undefined && value.trim() !== '' && Number(value) !== 0;
+
+/** The Terrorism cover answered as not required: its premium band is not asked for. */
+export const terrorismRefused = (record: ProposalRecord) =>
+  record.fire.covers.some((cover) => /terrorism/i.test(cover.name) && cover.required === false);
+
+/**
+ * Burglary's rows by basis: one when every option is on the same basis, else one for each basis
+ * with the figures of the options on it (client review, 28 Dec 2026).
+ */
+export function burglaryBasisRows(section: ProposalRecord['sections'][number]) {
+  const { basis, basisAmounts } = section;
+  if (!basis || !basisAmounts) return [];
+  if (![basisAmounts.proposed1, basisAmounts.proposed2].some(filled)) return [];
+  const second = section.basis2 ?? basis;
+  const last = section.existingBasis ?? basis;
+  return BURGLARY_BASES.map((code) => ({
+    basis: code,
+    existing:
+      code !== last
+        ? null
+        : section.existingBasis
+          ? (basisAmounts.existing ?? null)
+          : section.existing,
+    proposed1: code === basis ? basisAmounts.proposed1 : null,
+    proposed2: code === second ? basisAmounts.proposed2 : null,
+  })).filter((row) => [row.existing, row.proposed1, row.proposed2].some(filled));
+}
+
+/**
+ * The clause library's clauses a document prints: active, marked for it, and of a section the
+ * case quotes (or of none). The RFQ leaves out clauses, and those headed Warranties, Exclusions or
+ * Conditions, as the case's print options say. The Agreed Bank Clause names the bank, and is
+ * left out without one.
+ */
+export function clausesFor(
+  record: ProposalRecord,
+  masters: RfqMasters,
+  document: 'RFQ' | 'QCR' | 'PLACEMENT_SLIP',
+): { heading: string; text: string }[] {
+  const quoted = new Set<string>([
+    'FIRE',
+    ...record.sections.filter((section) => section.included).map((section) => section.code),
+  ]);
+  const banks = [...new Set(record.locations.flatMap((location) => location.hypothecation ?? []))];
+  const printed = (heading: string) => {
+    if (document !== 'RFQ') return true;
+    if (/warrant/i.test(heading)) return record.print.warranties;
+    if (/exclusion/i.test(heading)) return record.print.exclusions;
+    if (/condition/i.test(heading)) return record.print.conditions;
+    return record.print.clauses;
+  };
+  return (masters.clauses ?? []).flatMap((clause) => {
+    const marked =
+      document === 'QCR'
+        ? clause.onQcr
+        : document === 'PLACEMENT_SLIP'
+          ? clause.onPlacementSlip
+          : clause.onRfq;
+    const applies =
+      clause.sections.length === 0 ||
+      clause.sections.some((name) => {
+        const code = sectionNamed(name, masters.sections);
+        return code !== null && quoted.has(code);
+      });
+    if (!clause.active || !marked || !applies || !printed(clause.heading)) return [];
+    if (!/^agreed bank clause/i.test(clause.text)) {
+      return [{ heading: clause.heading, text: clause.text }];
+    }
+    return banks.length > 0
+      ? [{ heading: clause.heading, text: `Agreed Bank Clause: ${banks.join('; ')}` }]
+      : [];
+  });
+}
 
 // Headings are dark and sub-headings light (client review, 28 Oct 2026): the title and the column
 // headings are white on navy; a section heading within a table is navy on the light-blue tint.
@@ -255,8 +331,8 @@ function premiumDetails(
       `${existing.policyNumber ? `${existing.policyNumber} with ` : ''}${existing.insurer}`,
       2,
     );
-    const premium = record.existingPolicy?.totalPremium ?? null;
-    if (premium) {
+    const premium = record.existing.premiumInclGst;
+    if (premium && record.print.lastYearPremium) {
       const row = sheet.addRow(['Existing premium:', amount(premium)]);
       row.getCell(1).font = { bold: true };
       money(row, [2]);
@@ -290,7 +366,7 @@ function premiumDetails(
       const row = sheet.addRow([section.name, amount(value)]);
       money(row, [2]);
     }
-    terrorismTotals(sheet, gstRate);
+    terrorismTotals(sheet, gstRate, terrorismRefused(record));
   }
 }
 
@@ -300,8 +376,10 @@ function premiumDetails(
  * the insurer), Add: GST and Total Premium as formulas. The premiums are not repeated against the
  * sections above; the same layout as the QCR.
  */
-function terrorismTotals(sheet: ExcelJS.Worksheet, gstRate: number) {
-  for (const label of ['Premium without terrorism', 'Premium with terrorism']) {
+function terrorismTotals(sheet: ExcelJS.Worksheet, gstRate: number, refused: boolean) {
+  // Without the Terrorism cover only the premium without it is asked for.
+  const bands = ['Premium without terrorism', ...(refused ? [] : ['Premium with terrorism'])];
+  for (const label of bands) {
     premiumBand(sheet, label, 2);
     const at = sheet.rowCount + 1;
     const rows = [
@@ -392,7 +470,7 @@ export function schedule(
     span,
   );
   labelled(sheet, 'Insured Name', client.name, span);
-  labelled(sheet, 'Insured GST No', client.gstin ?? '', span);
+  labelled(sheet, 'Insured GST No', record.client.gstin ?? '', span);
   const { address } = client;
   labelled(
     sheet,
@@ -436,7 +514,10 @@ export function schedule(
       copy?.periodStart && copy.periodEnd
         ? `${formatDate(copy.periodStart)} to ${formatDate(copy.periodEnd)}`
         : null;
-    const premium = copy?.totalPremium ? `premium ${copy.totalPremium}` : null;
+    const premium =
+      existing.premiumInclGst && (document === 'QCR' || record.print.lastYearPremium)
+        ? `premium ₹${formatIndianNumber(wholeRupees(existing.premiumInclGst), 0)} including GST`
+        : null;
     // The existing insurance company on a row of its own, then the policy it holds.
     labelled(sheet, 'Existing Insurer', existing.insurer, span);
     labelled(
@@ -447,12 +528,12 @@ export function schedule(
     );
   }
   labelled(sheet, 'Nature of business', client.natureOfBusiness ?? '—', span);
-  labelled(
-    sheet,
-    'Occupancy',
-    client.occupancy ? `${client.occupancy.tacCode} — ${client.occupancy.description}` : '—',
-    span,
-  );
+  labelled(sheet, 'Occupancy', occupancyText(client) ?? '—', span);
+
+  // The Data Sheet's note is for the insurer: on the RFQ, never the QCR (28 Dec 2026).
+  if (document === 'RFQ' && record.notes) {
+    labelled(sheet, 'Note to Insurer', record.notes, span);
+  }
 
   sheet.addRow([]);
   header(sheet, [
@@ -479,6 +560,20 @@ export function schedule(
     row.getCell(2).alignment = { wrapText: true };
     money(row, amountColumns);
   }
+  // The items added on the case, each a line of its own.
+  for (const extra of record.fire.extras) {
+    if (![extra.existing, extra.proposed1, extra.proposed2, extra.proposed3].some(filled)) continue;
+    fireNumber += 1;
+    const row = numbered(
+      sheet.addRow([
+        fireNumber,
+        extra.description,
+        ...figures(extra.existing, extra.proposed1, extra.proposed2, extra.proposed3),
+      ]),
+    );
+    row.getCell(2).alignment = { wrapText: true };
+    money(row, amountColumns);
+  }
   const total = sheet.addRow([
     null,
     'Total Sum Insured - Fire & Allied Perils',
@@ -499,21 +594,8 @@ export function schedule(
     record.fire.proposed2 !== null,
     withOption3,
   );
-  // C-1: the product the case chose. Until one is chosen the RFQ lists no products (the
-  // "Policy to be chosen" rows are not printed).
-  const decided = record.product && record.product.source !== 'SUGGESTED' ? record.product : null;
-  const chosenProduct = decided
-    ? masters.products.find((product) => product.code === decided.code)
-    : undefined;
-  // The policy and the additional add-on cover rows are the RFQ's: the QCR leaves them out (QCR-5).
-  if (document === 'RFQ' && decided) {
-    sheet.addRow([
-      'Policy',
-      chosenProduct
-        ? `${productRangeText(chosenProduct)} sum insured: ${chosenProduct.name}`
-        : decided.name,
-    ]);
-  }
+  // The policy (its sum insured range) is not printed (client review, 28 Dec 2026). The additional
+  // add-on cover row is the RFQ's: the QCR leaves it out (QCR-5).
   if (document === 'RFQ' && record.addons.length > 0) {
     sheet.addRow(['Additional Addon cover', 'Details as per attached list of addons']);
   }
@@ -599,26 +681,34 @@ export function schedule(
       if (breakdown.length > 0) row.font = { bold: true };
       money(numbered(row), amountColumns);
     }
-    // C-3: the sum insured on the chosen basis (100% or first loss).
-    if (
-      section.basis &&
-      section.basisAmounts &&
-      [section.basisAmounts.proposed1, section.basisAmounts.proposed2].some(filled)
-    ) {
+    // C-3: the sum insured on the chosen basis (100% or first loss), or on each of them.
+    for (const row of burglaryBasisRows(section)) {
       money(
         sheet.addRow([
           null,
-          `Total Sum Insured - Burglary on ${BURGLARY_BASIS_LABELS[section.basis]}`,
-          ...figures(
-            section.existing,
-            section.basisAmounts.proposed1,
-            section.basisAmounts.proposed2,
-          ),
+          `Total Sum Insured - Burglary on ${BURGLARY_BASIS_LABELS[row.basis]}`,
+          ...figures(row.existing, row.proposed1, row.proposed2),
         ]),
         amountColumns,
       );
     }
     covers(section.covers, section.proposed2 !== null);
+  }
+  // The clause library on the RFQ, grouped under its headings.
+  const clauses = document === 'RFQ' ? clausesFor(record, masters, 'RFQ') : [];
+  if (clauses.length > 0) {
+    sheet.addRow([]);
+    sectionHeading(sheet, 'Clauses to be attached', span);
+    clauses.forEach((clause, index) => {
+      const row = sheet.addRow([
+        clause.heading === clauses[index - 1]?.heading ? null : clause.heading,
+        clause.text,
+      ]);
+      row.getCell(1).alignment = { wrapText: true, vertical: 'middle' };
+      sheet.mergeCells(row.number, 2, row.number, span);
+      row.getCell(2).alignment = { wrapText: true, vertical: 'middle' };
+      row.height = Math.max(15, Math.ceil(clause.text.length / 90) * 15);
+    });
   }
   // B5: the "Not required: …" line is removed; Not-required sections are simply omitted. The
   // notes are not on the schedule (client review, 27 Oct 2026): the RFQ has none, the QCR shows
@@ -731,7 +821,7 @@ function fireByLocation(workbook: ExcelJS.Workbook, record: ProposalRecord) {
           buildings.forEach((building, index) => {
             const buildingRow = sheet.addRow([
               null,
-              building.name ?? `Building ${index + 1}`,
+              `${building.name ?? `Building ${index + 1}`}${measure(building.sqFt, building.ratePerSqFt)}`,
               ...figures(amount(building.sumInsured) || null),
             ]);
             buildingRow.getCell(2).alignment = { wrapText: true, indent: 2 };
@@ -760,7 +850,7 @@ function fireByLocation(workbook: ExcelJS.Workbook, record: ProposalRecord) {
       // indented under its item, sequentially as a), b), c), so points and sub-points line up.
       const row = sheet.addRow([
         sub ? null : String(itemSeq++),
-        sub ? `${subLetter}) ${item.label}` : item.label,
+        `${sub ? `${subLetter}) ` : ''}${item.label}${values ? measure(values.sqFt, values.ratePerSqFt) : ''}`,
         ...figures(
           values ? amount(values.sumInsured) || null : null,
           parent && !subsShown ? option2Of(item.group) : null,
@@ -786,6 +876,20 @@ function fireByLocation(workbook: ExcelJS.Workbook, record: ProposalRecord) {
         money(stockTotal, amountColumns);
       }
     }
+    // The items added on the case, numbered after the Data Sheet's.
+    record.fire.extras.forEach((extra) => {
+      const here = location.extras.find((item) => item.id === extra.id)?.amount ?? null;
+      const second = single ? extra.proposed2 : null;
+      if (![here, second].some(filled)) return;
+      const row = sheet.addRow([
+        String(itemSeq++),
+        extra.description,
+        ...figures(amount(here), second),
+      ]);
+      row.getCell(1).alignment = { horizontal: 'center' };
+      row.getCell(2).alignment = { wrapText: true };
+      money(row, amountColumns);
+    });
     const total = sheet.addRow([
       null,
       'Total sum insured',

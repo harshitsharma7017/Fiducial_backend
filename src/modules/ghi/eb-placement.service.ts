@@ -144,7 +144,7 @@ export async function recordEbClientDecision(
   if (await ebQcrOutOfDate(doc, qcr)) {
     throw conflict(
       ERROR_CODES.QCR_NOT_APPROVED,
-      `QCR v${qcr.version} is out of date: a compared quote changed. Prepare and approve a new version.`,
+      `QCR v${qcr.version} is out of date: a compared quote or the Data Sheet changed. Prepare and approve a new version.`,
     );
   }
   const view = await getEbQcr(doc, qcrId);
@@ -234,8 +234,9 @@ export async function recordEbClientDecision(
         'A payment was received meanwhile: the decision no longer changes.',
       );
     }
-    await GhiCaseModel.updateOne(
-      { _id: doc._id },
+    const saved = await GhiCaseModel.updateOne(
+      // Not revised meanwhile: the decision is on the Data Sheet compared.
+      { _id: doc._id, dataSheetVersion: doc.dataSheetVersion ?? null },
       {
         $set: { updatedBy: actorId },
         $push: {
@@ -251,6 +252,12 @@ export async function recordEbClientDecision(
       },
       { session },
     );
+    if (saved.matchedCount === 0) {
+      throw conflict(
+        ERROR_CODES.QCR_CHANGED,
+        'The Data Sheet was revised meanwhile. Reload the case.',
+      );
+    }
     if (input.decision === 'ACCEPTED') await advanceStage(doc._id, 'PAYMENT', actorId, session);
     else await returnToStage(doc._id, 'QCR', ['APPROVAL'], actorId, session);
     await auditCase(

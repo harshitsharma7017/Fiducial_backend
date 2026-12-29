@@ -11,6 +11,7 @@ import {
 } from './common.ts';
 import { AddressSchema } from './contacts.ts';
 import { EqZoneSchema } from './masters.ts';
+import { DEFAULT_PRINT_OPTIONS, PrintOptionsSchema } from './print-options.ts';
 
 // New-business proposals, from creation to the RFQ (milestones M2 and M3 in part). Renewals are
 // not served by this API yet. Typed amounts are whole rupees as digit strings; areas and rates per
@@ -197,6 +198,14 @@ export const FIRE_ITEM_HEADINGS: Partial<Record<FireGroup, { number: string; lab
 /** The Data Sheet's wording of the two fields after the Fire total (D-7). */
 export const HYPOTHECATION_LABEL = 'Hypothecation if any - Please specify';
 export const OPEN_STOCK_LABEL = 'Stock kept at open space if any - Please Specify';
+
+/**
+ * Fire items added on the case after item 7, each with its own description (client review, 28 Dec
+ * 2026): a line of the Fire schedule in every option, with its sum insured at each location.
+ */
+export const MAX_FIRE_EXTRAS = 20;
+/** The number of the first item added: they follow the Data Sheet's 7. */
+export const FIRST_FIRE_EXTRA_NUMBER = FIRE_GROUPS.length + 1;
 
 export type FireItemKey = (typeof FIRE_ITEMS)[number]['key'];
 export const FIRE_ITEM_KEYS = FIRE_ITEMS.map((item) => item.key) as [FireItemKey, ...FireItemKey[]];
@@ -394,6 +403,21 @@ export function hasBasis(code: string): code is (typeof BASIS_SECTIONS)[number] 
 }
 
 /**
+ * The floater sections: stock insured across several places under one sum insured, all of one
+ * occupancy. The places are typed, or uploaded as a list (client review, 28 Dec 2026).
+ */
+export const FLOATER_SECTIONS = [
+  'FIRE_FLOATER',
+  'BURGLARY_FLOATER',
+] as const satisfies readonly OtherSection[];
+export function isFloaterSection(code: string): code is (typeof FLOATER_SECTIONS)[number] {
+  return (FLOATER_SECTIONS as readonly string[]).includes(code);
+}
+export const MAX_FLOATER_LOCATIONS = 500;
+/** Up to this many places are typed; a longer list is easier uploaded. */
+export const FLOATER_UPLOAD_FROM = 10;
+
+/**
  * B5: whether a coverage section is shown in summaries, option lists and the generated documents
  * (RFQ, QCR, Placement Slip, exports). The one authoritative rule, used by every surface so they
  * agree: a section appears only when it is explicitly marked required (`included === true`). A
@@ -472,12 +496,12 @@ export function isAwaitingResponse(status: InsurerStatus): boolean {
 const RESPONSES: readonly InsurerStatus[] = RESPONSE_STATUSES;
 
 /**
- * The status changes allowed (requirement 7.2): the RFQ is sent once; a waiting insurer can be
- * reminded or given an answer; an answer can be corrected to another answer. Nothing goes back
- * to Not sent.
+ * The status changes allowed (requirement 7.2): a waiting insurer can be reminded or given an
+ * answer; an answer can be corrected to another answer. An insurer's answer can be recorded
+ * without the RFQ mailed from here (client review, 28 Dec 2026). Nothing goes back to Not sent.
  */
 export function canMoveInsurer(from: InsurerStatus, to: InsurerStatus): boolean {
-  if (from === 'NOT_SENT') return to === 'SENT';
+  if (from === 'NOT_SENT') return to === 'SENT' || RESPONSES.includes(to);
   if (isAwaitingResponse(from)) return to === 'REMINDED' || RESPONSES.includes(to);
   return RESPONSES.includes(to);
 }
@@ -613,11 +637,56 @@ const ProductCodeSchema = z
   .trim()
   .regex(/^[A-Z][A-Z0-9_]{1,39}$/, 'Choose a policy');
 
+const RowIdSchema = z.string().trim().min(1).max(40);
+
+/** A Fire item added on the case: its description and the figures typed for the whole case. */
+export const FireExtraInputSchema = z.strictObject({
+  id: RowIdSchema,
+  description: z.string().trim().min(1, 'Describe the item').max(300, 'This is too long'),
+  /** Renewals: last year's sum insured. */
+  existing: OptionalRupees.default(null),
+  /** Renewals: Option 1 as typed; blank adds up the locations. */
+  option1: OptionalRupees.default(null),
+  option2: OptionalRupees.default(null),
+  option3: OptionalRupees.default(null),
+});
+export type FireExtraInput = z.infer<typeof FireExtraInputSchema>;
+
+/** One place a floater covers; its own sum insured is optional, as the floater's is over all. */
+export const FloaterLocationSchema = z.strictObject({
+  address: z.string().trim().min(1, 'Enter the location').max(500, 'This is too long'),
+  pincode: blankAsNull(
+    z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, 'Enter the 6-digit pincode'),
+  ).default(null),
+  sumInsured: OptionalRupees.default(null),
+});
+export type FloaterLocation = z.infer<typeof FloaterLocationSchema>;
+/** POST .../data-sheet/floater-import: the places read from an uploaded list; nothing is saved. */
+export const FloaterImportSchema = z.object({
+  items: z.array(
+    z.object({
+      address: z.string(),
+      pincode: z.string().nullable(),
+      sumInsured: z.string().nullable(),
+    }),
+  ),
+  warnings: z.array(z.string()),
+});
+export type FloaterImport = z.infer<typeof FloaterImportSchema>;
+
 export const LocationDataInputSchema = z.strictObject({
   locationId: ObjectIdSchema,
   /** D1: the location's buildings (any number), all in the Fire BUILDING line. */
   buildings: z.array(BuildingInputSchema).max(MAX_BUILDINGS).default([]),
   fire: z.array(FireItemInputSchema).max(FIRE_ITEMS.length),
+  /** The sum insured here of each Fire item added on the case (fireExtras), by its id. */
+  extras: z
+    .array(z.strictObject({ id: RowIdSchema, amount: OptionalRupees }))
+    .max(MAX_FIRE_EXTRAS)
+    .default([]),
   hypothecation: OptionalText(300),
   openStock: OptionalText(300),
   risk: RiskDetailsInputSchema,
@@ -650,6 +719,11 @@ export const DataSheetInputSchema = z
     fireOption1: z
       .array(z.strictObject({ group: z.enum(FIRE_GROUPS), amount: OptionalRupees }))
       .default([]),
+    /** Fire items added after item 7, with their own descriptions. */
+    fireExtras: z
+      .array(FireExtraInputSchema)
+      .max(MAX_FIRE_EXTRAS, `Add at most ${MAX_FIRE_EXTRAS} items`)
+      .default([]),
     /** Fire's add-on covers asked for (C-6). */
     fireCovers: z.array(CoverInputSchema).max(50).default([]),
     /**
@@ -675,6 +749,11 @@ export const DataSheetInputSchema = z
           .max(FIRE_GROUPS.length),
         /** The Fire total when no line is given. */
         fireTotal: OptionalRupees,
+        /** The expiring policy's premium before and with GST, its claims and what changes now. */
+        netPremium: OptionalRupees.default(null),
+        premiumInclGst: OptionalRupees.default(null),
+        claims: OptionalText(1000).default(null),
+        changes: OptionalText(1000).default(null),
       })
       .nullable()
       .default(null),
@@ -694,6 +773,19 @@ export const DataSheetInputSchema = z
         existingLines: LineValues,
         /** Burglary and Burglary Floater: 100% or first loss (C-3). */
         basis: z.enum(BURGLARY_BASES).nullable().default(null),
+        /** Option 2 and the expiring policy on another basis than Option 1; blank: the same. */
+        basis2: z.enum(BURGLARY_BASES).nullable().default(null),
+        existingBasis: z.enum(BURGLARY_BASES).nullable().default(null),
+        /** The sum insured split by risk location, where the case has several. */
+        byLocation: z
+          .array(z.strictObject({ locationId: ObjectIdSchema, amount: OptionalRupees }))
+          .max(200)
+          .default([]),
+        /** The places a floater covers (FLOATER_SECTIONS). */
+        floater: z
+          .array(FloaterLocationSchema)
+          .max(MAX_FLOATER_LOCATIONS, `Add at most ${MAX_FLOATER_LOCATIONS} locations`)
+          .default([]),
         /** The section's add-on covers asked for (C-6). */
         covers: z.array(CoverInputSchema).max(50).default([]),
         /** The annexure grid of an annexure section (ANNEXURE_SECTIONS). */
@@ -714,9 +806,15 @@ export const DataSheetInputSchema = z
       )
       .max(MAX_CLAIM_ROWS, `Add at most ${MAX_CLAIM_ROWS} years of claims`),
     notes: OptionalText(1000),
+    /** What the case prints on its documents. */
+    print: PrintOptionsSchema.default(DEFAULT_PRINT_OPTIONS),
   })
   .superRefine((sheet, context) => {
     checkPeriod(sheet, context);
+    const extraIds = sheet.fireExtras.map((extra) => extra.id);
+    if (new Set(extraIds).size !== extraIds.length) {
+      context.addIssue({ code: 'custom', path: ['fireExtras'], message: 'Each item once' });
+    }
     sheet.sections.forEach((section, index) => {
       const allowed = new Set<string>(
         (SECTION_LINES[section.code as SectionWithLines] ?? []).map((line) => line.key),
@@ -732,7 +830,17 @@ export const DataSheetInputSchema = z
           }
         }
       }
-      if (section.basis !== null && !hasBasis(section.code)) {
+      if (section.floater.length > 0 && !isFloaterSection(section.code)) {
+        context.addIssue({
+          code: 'custom',
+          path: ['sections', index, 'floater'],
+          message: `${OTHER_SECTION_LABELS[section.code]} is not a floater`,
+        });
+      }
+      if (
+        (section.basis !== null || section.basis2 !== null || section.existingBasis !== null) &&
+        !hasBasis(section.code)
+      ) {
         context.addIssue({
           code: 'custom',
           path: ['sections', index, 'basis'],
@@ -783,7 +891,15 @@ export type DataSheetInput = z.infer<typeof DataSheetInputSchema>;
 
 /** True when the Data Sheet types any Existing figure (C-2). */
 export function hasExistingFigures(sheet: {
-  existing: { fireLines: { amount: string | null }[]; fireTotal: string | null } | null;
+  existing: {
+    fireLines: { amount: string | null }[];
+    fireTotal: string | null;
+    netPremium?: string | null;
+    premiumInclGst?: string | null;
+    claims?: string | null;
+    changes?: string | null;
+  } | null;
+  fireExtras?: { existing?: string | null }[];
   sections: {
     existing?: string | null;
     existingLines?: Partial<Record<string, string | null | undefined>>;
@@ -791,6 +907,11 @@ export function hasExistingFigures(sheet: {
 }): boolean {
   return (
     Boolean(sheet.existing?.fireTotal) ||
+    Boolean(sheet.existing?.netPremium) ||
+    Boolean(sheet.existing?.premiumInclGst) ||
+    Boolean(sheet.existing?.claims) ||
+    Boolean(sheet.existing?.changes) ||
+    Boolean(sheet.fireExtras?.some((extra) => extra.existing)) ||
     Boolean(sheet.existing?.fireLines.some((line) => line.amount)) ||
     sheet.sections.some(
       (section) =>
@@ -817,6 +938,8 @@ export const CreateProposalRequestSchema = z
     type: ProposalTypeSchema.default('NEW'),
     clientId: ObjectIdSchema,
     locationIds: z.array(ObjectIdSchema).max(200),
+    /** Which of the client's GST registrations the policy is for; its main one when left out. */
+    gstin: z.string().trim().max(20).optional(),
     /** Assigned staff; the creator when left out. */
     ownerId: ObjectIdSchema.optional(),
     policyStart: PolicyStartSchema,
@@ -958,6 +1081,8 @@ export const ProposalLocationSchema = z.object({
   buildings: z.array(BuildingSchema),
   buildingsTotal: z.string(),
   fire: z.array(FireItemSchema),
+  /** The sum insured here of each Fire item added on the case. */
+  extras: z.array(z.object({ id: z.string(), amount: z.string().nullable() })).default([]),
   fireTotal: z.string(),
   hypothecation: z.string().nullable(),
   openStock: z.string().nullable(),
@@ -976,6 +1101,11 @@ export const ProposalInsurerSchema = z.object({
   ),
   active: z.boolean(),
   status: InsurerStatusSchema,
+  /**
+   * The RFQ can go to this insurer: it never has, or the Data Sheet has a newer version than the
+   * one it was sent.
+   */
+  rfqDue: z.boolean().default(false),
   /** APP: emailed from the app; OUTSIDE: marked as sent by hand. Null until sent. */
   sentVia: z.enum(['APP', 'OUTSIDE']).nullable(),
   sentAt: IsoDateTimeSchema.nullable(),
@@ -1049,6 +1179,11 @@ export const ProposalRecordSchema = z.object({
       insurer: z.string(),
       policyNumber: z.string().nullable(),
       source: z.enum(['POLICY_SOFTWARE', 'DATA_SHEET']),
+      /** The expiring policy's premium, claims and the changes now asked for. */
+      netPremium: z.string().nullable().default(null),
+      premiumInclGst: z.string().nullable().default(null),
+      claims: z.string().nullable().default(null),
+      changes: z.string().nullable().default(null),
     })
     .nullable(),
   locations: z.array(ProposalLocationSchema),
@@ -1068,6 +1203,20 @@ export const ProposalRecordSchema = z.object({
         typedOption1: z.string().nullable().optional(),
       }),
     ),
+    /** The items added after item 7, as lines of their own. */
+    extras: z
+      .array(
+        z.object({
+          id: z.string(),
+          description: z.string(),
+          existing: z.string().nullable(),
+          proposed1: z.string(),
+          proposed2: z.string().nullable(),
+          proposed3: z.string().nullable(),
+          typedOption1: z.string().nullable(),
+        }),
+      )
+      .default([]),
     existing: z.string().nullable(),
     proposed1: z.string(),
     /** Null when no Fire line has a second option. */
@@ -1116,6 +1265,9 @@ export const ProposalRecordSchema = z.object({
       existingLines: z.record(z.string(), z.string().nullable()),
       /** Burglary and Burglary Floater (C-3): the basis and the sum insured on it per option. */
       basis: z.enum(BURGLARY_BASES).nullable(),
+      /** The basis of Option 2 and of the expiring policy, when not Option 1's. */
+      basis2: z.enum(BURGLARY_BASES).nullable().default(null),
+      existingBasis: z.enum(BURGLARY_BASES).nullable().default(null),
       basisAmounts: z
         .object({
           existing: z.string().nullable().optional(),
@@ -1125,6 +1277,21 @@ export const ProposalRecordSchema = z.object({
         .nullable(),
       /** The section's add-on covers (C-6), from the coverage section master. */
       covers: z.array(CoverSchema),
+      /**
+       * The sum insured by risk location: as typed, or the Fire contents of each location for a
+       * Burglary on a basis. Empty when it is not split.
+       */
+      byLocation: z.array(z.object({ locationId: z.string(), amount: z.string() })).default([]),
+      /** The places a floater covers. */
+      floater: z
+        .array(
+          z.object({
+            address: z.string(),
+            pincode: z.string().nullable(),
+            sumInsured: z.string().nullable(),
+          }),
+        )
+        .default([]),
       annexure: z.array(
         z.object({
           description: z.string(),
@@ -1157,9 +1324,15 @@ export const ProposalRecordSchema = z.object({
     }),
   ),
   notes: z.string().nullable(),
+  /** What the case prints on its documents. */
+  print: PrintOptionsSchema.default(DEFAULT_PRINT_OPTIONS),
+  /** The Data Sheet's version: 1 until it changes after the RFQ has gone out, then 2, 3... */
+  dataSheetVersion: z.number().int().min(1).default(1),
   /** What the Data Sheet still needs before the RFQ; empty when complete. */
   missing: z.array(z.string()),
-  /** The Data Sheet can no longer change: the RFQ has gone to at least one insurer. */
+  /** The RFQ has gone to an insurer: saving a changed Data Sheet makes its next version. */
+  issued: z.boolean().default(false),
+  /** The Data Sheet can no longer change: the case is placed or closed. */
   locked: z.boolean(),
   insurers: z.array(ProposalInsurerSchema),
   activity: z.array(
@@ -1192,6 +1365,16 @@ export type ProposalListQuery = z.infer<typeof ProposalListQuerySchema>;
 
 export const ProposalListResponseSchema = paginatedSchema(ProposalRecordSchema);
 export type ProposalListResponse = z.infer<typeof ProposalListResponseSchema>;
+
+/** GET .../data-sheet/download: as Excel or PDF, to fill (proposed blank) or as the case has it. */
+export const DataSheetDownloadQuerySchema = z.strictObject({
+  format: z.enum(['xlsx', 'pdf']).default('xlsx'),
+  /** blank: the Existing column filled and Proposed left for the client; filled: both. */
+  proposed: z.enum(['blank', 'filled']).default('filled'),
+  /** An earlier version of the Data Sheet; the current one when left out. */
+  version: z.coerce.number().int().min(1).optional(),
+});
+export type DataSheetDownloadQuery = z.infer<typeof DataSheetDownloadQuerySchema>;
 
 export const ProposalIdParamsSchema = z.strictObject({ id: ObjectIdSchema });
 

@@ -27,6 +27,7 @@ import { ClientModel } from '../clients/client.model.ts';
 import {
   appendSignOff,
   centreFigures,
+  centreMiddle,
   emboldenWorkbook,
   openTemplate,
   saveWorkbook,
@@ -50,6 +51,7 @@ import {
   recordOf,
   type Actor,
 } from '../proposals/proposals.service.ts';
+import { addExpiringPolicy, addLocationSheets } from '../proposals/rfq-extras.ts';
 import { pdfSheets } from '../proposals/rfq-document.ts';
 import { proposalQuotes } from '../quotes/quotes.service.ts';
 import { UserModel } from '../users/user.model.ts';
@@ -367,12 +369,14 @@ async function qcrWorkbook(
     const workbook = await openTemplate(template.data);
     const letterhead = letterheadOf(workbook);
     fillQcrTemplate(workbook, record, client, masters, qcr, terms);
+    addLocationSheets(workbook, record, client);
+    addExpiringPolicy(workbook, record, true);
     // Figures centred, as the built-in layout (client review, 28 Oct 2026).
     centreFigures(workbook);
     return { workbook, letterhead: await withBrokerLetterhead(letterhead) };
   }
   return {
-    workbook: buildQcrWorkbookDocument(record, client, masters, qcr),
+    workbook: buildQcrWorkbookDocument(record, client, masters, qcr, terms),
     letterhead: await withBrokerLetterhead({ logo: null, address: null }),
   };
 }
@@ -381,6 +385,7 @@ async function fileOf(loaded: Loaded, format: MailAttachmentFormat, defaultGstRa
   const { workbook, letterhead } = await qcrWorkbook(loaded, defaultGstRatePercent);
   // Every line bold, so the QCR reads easily (client review, 28 Oct 2026).
   emboldenWorkbook(workbook);
+  centreMiddle(workbook);
   const name = `QCR-${loaded.record.reference}`;
   const sheets = pdfSheets(workbook, loaded.record);
   // Who prepared the QCR (who last saved the broker's part, else the case's staff), on its last

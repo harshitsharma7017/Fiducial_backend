@@ -1,10 +1,12 @@
 import {
   LIABILITY_PRODUCTS,
   LIABILITY_TYPES,
+  type PrintOptions,
   type LiabilityProduct,
   type LiabilityType,
 } from '../../shared/index.ts';
 import { Schema, model, type Types } from 'mongoose';
+import { printOptionsSchema } from '../data-sheet-versions/data-sheet-versions.ts';
 
 // A liability case (Public, Product, CGL, D&O, PI, E&O, Cyber & Crime): the Data Sheet (the
 // policy period, limit options, the RFQ's deductibles, coverages, exclusions and subjectivities,
@@ -95,6 +97,10 @@ export interface LiabilityCaseDoc {
   lifts: LiabilityLiftDoc[];
   existing: LiabilityExistingDoc | null;
   answers: Map<string, string> | Record<string, string>;
+  /** What the case prints; missing on older cases (DEFAULT_PRINT_OPTIONS). */
+  print?: PrintOptions;
+  /** One more each time the Data Sheet changes after its RFQ has gone out; 1 when missing. */
+  dataSheetVersion?: number;
   rfqInsurers: LiabilityRfqInsurerDoc[];
   quotes: LiabilityQuoteDoc[];
   recommendedInsurerId: Types.ObjectId | null;
@@ -226,6 +232,8 @@ const liabilityCaseSchema = new Schema<LiabilityCaseDoc>(
     lifts: { type: [liftSchema], default: [] },
     existing: { type: existingSchema, default: null },
     answers: { type: Map, of: String, default: {} },
+    print: { type: printOptionsSchema, default: undefined },
+    dataSheetVersion: { type: Number, default: undefined, min: 1 },
     rfqInsurers: { type: [rfqInsurerSchema], default: [] },
     quotes: { type: [quoteSchema], default: [] },
     recommendedInsurerId: { type: Schema.Types.ObjectId, ref: 'Insurer', default: null },

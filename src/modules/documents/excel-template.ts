@@ -612,6 +612,37 @@ export function rightAlignFigures(workbook: ExcelJS.Workbook): void {
   }
 }
 
+/** A heading's fill: the dark band or the light tint of the documents, or a template's own. */
+function isHeadingFill(cell: ExcelJS.Cell): boolean {
+  if (cell.fill?.type !== 'pattern' || cell.fill.pattern !== 'solid') return false;
+  const hex = cell.fill.fgColor?.argb?.slice(-6);
+  if (!hex || !/^[0-9a-f]{6}$/i.test(hex) || hex.toUpperCase() === 'FFFFFF') return false;
+  const [r = 0, g = 0, b = 0] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return luminance < 0.4 || (luminance > 0.75 && b >= r);
+}
+
+/**
+ * Every heading centred, and every cell in the middle of its row, across the document (client
+ * review, 28 Dec 2026: "centre middle alignment, all RFQs and QCR").
+ */
+export function centreMiddle(workbook: ExcelJS.Workbook): void {
+  for (const sheet of workbook.worksheets) {
+    sheet.eachRow((row) => {
+      row.eachCell((cell) => {
+        if (isCovered(cell) || cellText(cell) === '') return;
+        restyle(cell, {
+          alignment: {
+            ...cell.alignment,
+            vertical: 'middle',
+            ...(isHeadingFill(cell) ? { horizontal: 'center' } : {}),
+          },
+        });
+      });
+    });
+  }
+}
+
 const THIN: Partial<ExcelJS.Borders> = {
   top: { style: 'thin' },
   left: { style: 'thin' },
@@ -623,7 +654,12 @@ const THIN: Partial<ExcelJS.Borders> = {
  * Boxes a built-in sheet as the client's formats are: every row with something in it is ruled
  * across the table's columns; blank rows stay open, so each block reads as its own box.
  */
-export function frameSheet(sheet: ExcelJS.Worksheet, columns: number): void {
+export function frameSheet(
+  sheet: ExcelJS.Worksheet,
+  columns: number,
+  /** Rows whose blank cells are there to be filled in: never merged into one. */
+  fillIn: ReadonlySet<number> = new Set(),
+): void {
   sheet.eachRow((row) => {
     let used = false;
     for (let column = 1; column <= columns; column += 1) {
@@ -637,10 +673,16 @@ export function frameSheet(sheet: ExcelJS.Worksheet, columns: number): void {
     const alone = Array.from({ length: columns - 1 }, (_, index) => row.getCell(index + 2)).every(
       (cell) => cellText(cell) === '' && !cell.isMerged,
     );
-    if (columns > 1 && !first.isMerged && cellText(first) !== '' && alone) {
+    if (
+      columns > 1 &&
+      !first.isMerged &&
+      cellText(first) !== '' &&
+      alone &&
+      !fillIn.has(row.number)
+    ) {
       sheet.mergeCells(row.number, 1, row.number, columns);
       restyle(first, {
-        alignment: { ...first.alignment, horizontal: 'left', vertical: 'top', wrapText: true },
+        alignment: { ...first.alignment, horizontal: 'left', vertical: 'middle', wrapText: true },
       });
     }
     for (let column = 1; column <= columns; column += 1) {

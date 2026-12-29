@@ -1,4 +1,5 @@
 import {
+  DataSheetVersionsResponseSchema,
   CreateWcCaseRequestSchema,
   ERROR_CODES,
   PDF_CONTENT_TYPE,
@@ -27,6 +28,7 @@ import {
   auditWcDownload,
   createWcCase,
   getWcCase,
+  wcDataSheetVersions,
   listWcCases,
   saveWcDataSheet,
   saveWcPlacement,
@@ -118,12 +120,22 @@ export function createWcRouter(options: { jwtSecret: string; gstRatePercent: str
   );
 
   router.get(
+    '/cases/:id/data-sheet/versions',
+    route({ params: WcCaseIdParamsSchema }, async ({ params }, _req, res) => {
+      res.json(await wcDataSheetVersions(params.id));
+    }),
+  );
+
+  router.get(
     '/cases/:id/documents/:kind',
     requirePermission('wc.export'),
     route(
       { params: WcDocumentParamsSchema, query: WcDocumentQuerySchema },
       async ({ params, query }, req, res) => {
-        const record = await getWcCase(params.id);
+        const record = await getWcCase(
+          params.id,
+          params.kind === 'data-sheet' ? query.version : undefined,
+        );
         if (params.kind === 'placement-slip' && !record.placement) {
           throw conflict(
             ERROR_CODES.CONFLICT,
@@ -226,7 +238,7 @@ documentRoute({
   tags: ['Workmen compensation'],
   summary: 'Download the Data Sheet, RFQ, quote comparison or placement slip',
   description:
-    'Needs wc.export. format=pdf (default) or xlsx. The placement slip needs the placement chosen (409). Audited.',
+    'Needs wc.export. format=pdf (default) or xlsx; version: an earlier version of the Data Sheet. The placement slip needs the placement chosen (409). Audited.',
   request: { params: WcDocumentParamsSchema, query: WcDocumentQuerySchema },
   responses: { 200: { description: 'The document' }, ...errorResponses(401, 403, 404, 409) },
 });
@@ -256,5 +268,19 @@ documentRoute({
   responses: {
     200: { description: 'The case', ...json(WcCaseSchema) },
     ...errorResponses(400, 401, 403, 404),
+  },
+});
+
+documentRoute({
+  method: 'get',
+  path: '/api/v1/wc/cases/{id}/data-sheet/versions',
+  tags: ['Workmen compensation'],
+  summary: 'The versions of the Data Sheet',
+  description:
+    'Needs wc.view. The current version, and each earlier one with when and by whom it was replaced. A Data Sheet gets its next version when it changes after the RFQ has gone to an insurer.',
+  request: { params: WcCaseIdParamsSchema },
+  responses: {
+    200: { description: 'The versions', ...json(DataSheetVersionsResponseSchema) },
+    ...errorResponses(401, 403, 404),
   },
 });

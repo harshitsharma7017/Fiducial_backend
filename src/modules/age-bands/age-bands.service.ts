@@ -13,10 +13,12 @@ import { withTransaction } from '../../lib/db.ts';
 import { conflict, notFound, validationError } from '../../lib/errors.ts';
 import { writeAudit } from '../audit/audit.service.ts';
 import { GhiCaseModel, type AgeBandSelectionDoc, type GhiCaseDoc } from '../ghi/ghi-case.model.ts';
+import { openForRevision } from '../ghi/eb-revision.service.ts';
 import {
   assertWritable,
   auditCase,
-  isLocked,
+  assertEditable,
+  isIssued,
   loadCase,
   nameOf,
   userNames,
@@ -299,8 +301,8 @@ export async function ensureDefaultAgeBandSets(): Promise<{ created: string[] }>
 }
 
 /**
- * Gives a case a copy of a set's bands (its current revision), or the standard bands (null), while
- * the RFQ has not gone to an insurer (N4.7). The Data Sheet revision rises, so an RFQ generated
+ * Gives a case a copy of a set's bands (its current revision), or the standard bands (null), until
+ * its terms are agreed (N4.7). The Data Sheet revision rises, so an RFQ generated
  * with other bands is out of date and is generated again; versions already generated keep theirs.
  */
 export async function selectCaseAgeBands(
@@ -311,12 +313,7 @@ export async function selectCaseAgeBands(
 ): Promise<void> {
   const doc = await loadCase(caseId, undefined, scope);
   assertWritable(doc);
-  if (isLocked(doc) || doc.policy) {
-    throw conflict(
-      ERROR_CODES.GHI_LOCKED,
-      'The RFQ has gone to an insurer, so the age bands can no longer change.',
-    );
-  }
+  assertEditable(doc);
   let selection: AgeBandSelectionDoc | null = null;
   const actorId = new Types.ObjectId(actor.id);
   if (setId !== null) {
@@ -334,15 +331,24 @@ export async function selectCaseAgeBands(
       selectedBy: actorId,
     };
   }
+  // The same bands chosen again on a sent case: the insurers were asked the same, so no new version.
+  const was = doc.ageBandSelection ?? null;
+  if (
+    isIssued(doc) &&
+    was?.setId.toHexString() === selection?.setId.toHexString() &&
+    was?.revision === selection?.revision
+  ) {
+    return;
+  }
   const describe = (item: { name: string; revision: number } | null | undefined) =>
     item ? `${item.name} (revision ${item.revision})` : STANDARD_AGE_BANDS_NAME;
   await withTransaction(async (session) => {
+    await openForRevision(doc._id, scope, actorId, session);
     const result = await GhiCaseModel.updateOne(
       {
         _id: doc._id,
         requirementsRevision: doc.requirementsRevision,
         stage: { $ne: 'CLOSED' },
-        insurers: { $not: { $elemMatch: { sentAt: { $ne: null } } } },
         placement: { $in: [null] },
         policy: null,
       },

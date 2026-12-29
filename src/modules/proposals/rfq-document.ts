@@ -19,6 +19,7 @@ import { catalogItems, taxRatePercentOn } from '../catalog/catalog.service.ts';
 import { ClientModel } from '../clients/client.model.ts';
 import {
   centreFigures,
+  centreMiddle,
   emboldenWorkbook,
   openTemplate,
   rightAlignFigures,
@@ -65,7 +66,9 @@ const PDF_ORDER = [
 const RFQ_PDF_ORDER = [
   'schedule',
   'fire by location',
-  'last year premium',
+  'sum insured by location',
+  'floater locations',
+  'expiring policy',
   'claim experience',
   'Annexure',
   'risk details',
@@ -216,12 +219,13 @@ export async function rfqDocument(
   } else {
     workbook = buildRfqWorkbookDocument(record, client, masters, { title, attribution });
   }
-  // Last year's premium and the claim experience (RFQ-4, RFQ-5). No notes (client review).
-  addRfqExtras(workbook, record);
+  // The split by location, a floater's places, the expiring policy and the claim experience.
+  addRfqExtras(workbook, record, client);
   // Amounts and counts to the right of their cells; S No and ticks stay centred.
   rightAlignFigures(workbook);
   // Every line bold, so the RFQ reads easily (client review, 28 Oct 2026).
   emboldenWorkbook(workbook);
+  centreMiddle(workbook);
   letterhead = await withBrokerLetterhead(letterhead);
   const layout: RfqLayout = template ? 'template' : 'built-in';
   const name = `RFQ-${record.reference}`;

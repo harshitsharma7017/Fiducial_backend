@@ -3,7 +3,12 @@ import { z } from 'zod';
 import { SECTION_CODES, type SectionCode } from './catalog.ts';
 import { IsoDateTimeSchema, ObjectIdSchema, blankAsNull } from './common.ts';
 import { formatDate, formatIndianNumber } from './format.ts';
-import { InsurerStatusSchema, type ProposalRecord } from './proposals.ts';
+import {
+  InsurerStatusSchema,
+  OTHER_SECTION_LABELS,
+  type OtherSection,
+  type ProposalRecord,
+} from './proposals.ts';
 
 // Insurers' quotes (Q-1 to Q-5): for each insurer and each quote option of the RFQ, the premium of
 // every section asked for (Fire with and without terrorism), the insurer's terms, and the
@@ -346,6 +351,14 @@ export function quoteDeviations(
         `${asked.name}: quoted on ${rupees(quoted.sumInsured)}, the RFQ asked ${rupees(asked.sumInsured)}`,
       );
     }
+  }
+  // Quoted before the Data Sheet was revised to leave the section out.
+  for (const quoted of quote.sections) {
+    if (!quoted.premium || expectation.sections.some((asked) => asked.code === quoted.code)) {
+      continue;
+    }
+    const name = OTHER_SECTION_LABELS[quoted.code as OtherSection] ?? quoted.code;
+    deviations.push(`${name}: quoted, no longer asked for (not in the total)`);
   }
   const answers = new Map(quote.terms.map((term) => [term.name.toLowerCase(), term.accepted]));
   for (const name of expectation.asked) {

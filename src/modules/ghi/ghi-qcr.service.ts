@@ -19,13 +19,17 @@ import { Decimal } from '../../lib/decimal.ts';
 import { conflict, notFound, validationError } from '../../lib/errors.ts';
 import { istDay } from '../../lib/ist-day.ts';
 import type { MailTransport } from '../mail/transport.ts';
+import { caseAtSheet, summaryAtSheet } from './eb-revision.service.ts';
 import {
   advanceStage,
   assertOpen,
+  assertRfqMade,
+  isSheetRevised,
+  qcrSheetVersion,
+  sheetVersionOf,
   auditCase,
   insurerNames,
   loadCase,
-  loadSummary,
   nameOf,
   returnToStage,
   stageIndex,
@@ -69,10 +73,14 @@ import {
 const money = (value: Types.Decimal128 | null) => new Decimal(value?.toString() ?? '0').toFixed(2);
 
 async function qcrView(
-  caseDoc: GhiCaseDoc,
+  current: GhiCaseDoc,
   qcr: GhiQcrDoc,
   latestId: string | null,
 ): Promise<GhiQcr> {
+  // What was submitted is shown against the Data Sheet it was made on, revised since or not.
+  const latest = latestId === qcr._id.toHexString();
+  const dataSheetVersion = qcrSheetVersion(current, qcr, latest);
+  const caseDoc = await caseAtSheet(current, dataSheetVersion);
   const quotes = await GhiQuoteModel.find({
     _id: { $in: qcr.quoteIds },
     caseId: caseDoc._id,
@@ -110,7 +118,9 @@ async function qcrView(
     id: qcr._id.toHexString(),
     version: qcr.version,
     status: qcr.status,
-    latest: latestId === qcr._id.toHexString(),
+    latest,
+    dataSheetVersion,
+    outOfDate: isSheetRevised(current, qcr),
     columns: ordered.map((quote, index) => ({
       quoteId: quote._id.toHexString(),
       insurerId: quote.insurerId.toHexString(),
@@ -266,6 +276,12 @@ async function checkQcrInput(doc: GhiCaseDoc, input: SaveGhiQcrRequest) {
   if (issues.length > 0) throw validationError(issues);
 }
 
+const revisedSince = (qcr: Pick<GhiQcrDoc, 'version'>) =>
+  conflict(
+    ERROR_CODES.QCR_NOT_APPROVED,
+    `The Data Sheet was revised after QCR v${qcr.version} was submitted. Prepare a new QCR version.`,
+  );
+
 function assertBeforeFinal(doc: GhiCaseDoc): void {
   assertOpen(doc);
   if (doc.finalQcr)
@@ -283,20 +299,26 @@ export async function createQcr(
 ): Promise<GhiQcr> {
   const doc = await loadCase(id);
   assertBeforeFinal(doc);
+  // A quote recorded before the Data Sheet was revised can still stand: only its RFQ is needed.
   if (stageIndex(doc.stage) < stageIndex('QCR')) {
-    throw conflict(ERROR_CODES.CONFLICT, 'Record at least one insurer’s final quote first.');
+    const quoted = await GhiQuoteModel.exists({ caseId: doc._id, status: 'FINAL', kind: 'QUOTE' });
+    if (!quoted) {
+      throw conflict(ERROR_CODES.CONFLICT, 'Record at least one insurer’s final quote first.');
+    }
+    assertRfqMade(doc);
   }
   await checkQcrInput(doc, input);
   const actorId = new Types.ObjectId(actor.id);
   const saved = await withTransaction(async (session) => {
     const latest = await latestQcr(doc._id, session);
-    if (latest && (latest.status === 'DRAFT' || latest.status === 'SUBMITTED')) {
+    const revised = latest !== null && isSheetRevised(doc, latest);
+    if (latest && !revised && (latest.status === 'DRAFT' || latest.status === 'SUBMITTED')) {
       throw conflict(
         ERROR_CODES.CONFLICT,
         `QCR v${latest.version} is ${latest.status === 'DRAFT' ? 'still a draft: edit it' : 'awaiting approval'}.`,
       );
     }
-    if (latest?.clientDecision?.decision === 'ACCEPTED') {
+    if (!revised && latest?.clientDecision?.decision === 'ACCEPTED') {
       throw conflict(
         ERROR_CODES.CONFLICT,
         'The client accepted the QCR. Record the final terms instead.',
@@ -310,6 +332,7 @@ export async function createQcr(
           version,
           status: 'DRAFT',
           quoteIds: input.quoteIds.map((quoteId) => new Types.ObjectId(quoteId)),
+          dataSheetVersion: sheetVersionOf(doc),
           recommendedInsurerId: input.recommendedInsurerId
             ? new Types.ObjectId(input.recommendedInsurerId)
             : null,
@@ -326,6 +349,7 @@ export async function createQcr(
     );
     if (!qcr) throw new Error('QCR was not saved');
     await returnToStage(doc._id, 'QCR', ['APPROVAL'], actorId, session);
+    await advanceStage(doc._id, 'QCR', actorId, session);
     await GhiCaseModel.updateOne(
       { _id: doc._id },
       {
@@ -384,6 +408,7 @@ export async function updateQcr(
           status: 'DRAFT',
           decision: null,
           quoteIds: input.quoteIds.map((quoteId) => new Types.ObjectId(quoteId)),
+          dataSheetVersion: sheetVersionOf(doc),
           recommendedInsurerId: input.recommendedInsurerId
             ? new Types.ObjectId(input.recommendedInsurerId)
             : null,
@@ -419,6 +444,13 @@ export async function submitQcr(id: string, qcrId: string, actor: Actor): Promis
   const qcr = await loadLatest(doc, qcrId);
   if (qcr.status !== 'DRAFT')
     throw conflict(ERROR_CODES.CONFLICT, `QCR v${qcr.version} is not a draft.`);
+  assertRfqMade(doc);
+  if (sheetVersionOf(qcr) !== sheetVersionOf(doc)) {
+    throw conflict(
+      ERROR_CODES.CONFLICT,
+      `The Data Sheet was revised after QCR v${qcr.version} was prepared. Check it and save it again before submitting.`,
+    );
+  }
   // No client approval step: the approved QCR's recommended insurer is the one placed.
   if (!qcr.recommendedInsurerId) {
     throw validationError([
@@ -483,6 +515,7 @@ export async function decideQcr(
   const qcr = await loadLatest(doc, qcrId);
   if (qcr.status !== 'SUBMITTED')
     throw conflict(ERROR_CODES.CONFLICT, `QCR v${qcr.version} is not awaiting approval.`);
+  if (isSheetRevised(doc, qcr)) throw revisedSince(qcr);
   const actorId = new Types.ObjectId(actor.id);
   await withTransaction(async (session) => {
     const result = await GhiQcrModel.updateOne(
@@ -531,7 +564,11 @@ export async function decideQcr(
 }
 
 async function qcrFileOf(doc: GhiCaseDoc, qcr: GhiQcr, format: 'xlsx' | 'pdf') {
-  const model = qcrDocument(await toCaseRecord(doc), qcr, await loadSummary(doc));
+  const model = qcrDocument(
+    await toCaseRecord(await caseAtSheet(doc, qcr.dataSheetVersion)),
+    qcr,
+    await summaryAtSheet(doc, qcr.dataSheetVersion),
+  );
   return format === 'pdf'
     ? {
         fileName: `${model.fileBase}.pdf`,
@@ -578,6 +615,7 @@ export async function sendQcr(
       `QCR v${qcrDoc.version} must be approved before it goes to the client.`,
     );
   }
+  if (isSheetRevised(doc, qcrDoc)) throw revisedSince(qcrDoc);
   const record = await toCaseRecord(doc);
   const allowed = new Set(record.client.contacts.map((contact) => contact.email.toLowerCase()));
   const outside = input.to.filter((email) => !allowed.has(email.toLowerCase()));
@@ -702,6 +740,7 @@ export async function recordClientDecision(
       `QCR v${qcr.version} must be approved before the client’s decision is recorded.`,
     );
   }
+  if (isSheetRevised(doc, qcr)) throw revisedSince(qcr);
   const issues: { location: 'body'; path: string; message: string }[] = [];
   if (input.decidedOn > istDay(new Date())) {
     issues.push({
@@ -815,9 +854,10 @@ export async function recordClientDecision(
 }
 
 /** The latest QCR the client accepted, with its quote; null until then. */
-export async function acceptedQcr(caseId: Types.ObjectId) {
+export async function acceptedQcr(doc: Pick<GhiCaseDoc, '_id' | 'dataSheetVersion'>) {
+  const caseId = doc._id;
   const qcr = await latestQcr(caseId);
-  if (!qcr || qcr.status !== 'APPROVED') return null;
+  if (!qcr || qcr.status !== 'APPROVED' || isSheetRevised(doc, qcr)) return null;
   // A client's decision recorded before the step was removed still counts.
   if (qcr.clientDecision?.decision === 'ACCEPTED' && qcr.clientDecision.quoteId) {
     const quote = await GhiQuoteModel.findOne({ _id: qcr.clientDecision.quoteId, caseId }).lean();

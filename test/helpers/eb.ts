@@ -46,6 +46,8 @@ export async function createClient(app: Express, token: string, name?: string): 
     .send({
       name: name ?? `EB Company ${clientCounter} Pvt Ltd`,
       gstin: null,
+      // No GST registration: the PAN identifies the client.
+      pan: 'AAAPL1234C',
       address: {
         line1: '1 Main Road',
         line2: '',

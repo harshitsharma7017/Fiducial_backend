@@ -1,9 +1,11 @@
 import {
   ANNEXURE_SECTIONS,
   FIRE_ITEMS,
+  MAX_FIRE_EXTRAS,
   SECTION_LINES,
   type AnnexureSection,
   type DataSheetImport,
+  type FireGroup,
   type FireItemKey,
   type OtherSection,
   type ProposalRecord,
@@ -47,8 +49,27 @@ const FIRE_LINE_WORDS: readonly [string, FireItemKey][] = [
   ['any other items', 'OTHER'],
 ];
 
+/** The Fire heading rows, whose Existing figure is the whole line's. */
+const FIRE_HEADING_WORDS: readonly [string, FireGroup][] = [
+  ['all building', 'BUILDING'],
+  ['all types of plant', 'PLANT_MACHINERY'],
+];
+
+/** The labels of the expiring policy's details above the table (data-sheet-export). */
+export const EXPIRING_LABELS = {
+  insurer: 'Expiring Insurer',
+  policyNumber: 'Expiring Policy No',
+  netPremium: 'Last Year Premium (excluding GST)',
+  premiumInclGst: 'Last Year Premium (including GST)',
+} as const;
+/** The Existing column's heading starts so. */
+export const EXISTING_HEADING = 'Existing Sum Insured';
+
 /** Section titles in column A, by the words they start with. */
 export const SECTION_TITLES: readonly [string, OtherSection][] = [
+  ['fire floater', 'FIRE_FLOATER'],
+  ['burglary floater', 'BURGLARY_FLOATER'],
+  ['burglary', 'BURGLARY'],
   ['fire loss of profit', 'FIRE_LOSS_OF_PROFIT'],
   ['machinery loss of profit', 'MACHINERY_LOSS_OF_PROFIT'],
   ['machinery loss of profits', 'MACHINERY_LOSS_OF_PROFIT'],
@@ -185,15 +206,34 @@ function readFire(reader: Reader, sheet: ExcelJS.Worksheet, place: string) {
   const sqFtColumn = findColumn(sheet, header, 'Sq Feet', true) ?? 3;
   const rateColumn = findColumn(sheet, header, 'Rate', true) ?? 4;
   const sumColumn = findColumn(sheet, header, 'Sum Insured', true) ?? 5;
+  const existingColumn = findColumn(sheet, header, EXISTING_HEADING, true);
   const total =
     findRow(sheet, 'Total sum insured', { column: 2, from: header, prefix: true }) ?? header + 20;
   const fire: DataSheetImport['locations'][number]['fire'] = [];
   const buildings: DataSheetImport['locations'][number]['buildings'] = [];
   // D2: the sheet's Interior row is part of Furniture, Fixtures and Fittings & Interiors.
   let interiors: Decimal | null = null;
+  // The rows after item 7 that are none of the sheet's own are items added, by their description.
+  const extras: DataSheetImport['locations'][number]['extras'] = [];
+  let pastLastItem = false;
+  const existingLines = new Map<FireGroup, Decimal>();
+  const readExisting = (row: number, group: FireGroup, where: string) => {
+    if (!existingColumn) return;
+    const value = rupees(reader, own(sheet, row, existingColumn), `${where} (existing)`);
+    if (value !== null)
+      existingLines.set(group, (existingLines.get(group) ?? new Decimal(0)).plus(value));
+  };
   for (let row = header + 1; row < total; row += 1) {
     const label = own(sheet, row, 2);
-    if (!label) continue;
+    if (!label) {
+      const alone = own(sheet, row, sumColumn);
+      if (pastLastItem && numberOf(alone)?.isPositive() && !numberOf(alone)?.isZero()) {
+        reader.warnings.push(
+          `${place}, row ${row}: ₹${alone} has no description, so it is not read.`,
+        );
+      }
+      continue;
+    }
     if (labelKey(label).startsWith('interior')) {
       const where = `${place}, Interiors`;
       const amount = rupees(reader, own(sheet, row, sumColumn), where);
@@ -246,11 +286,32 @@ function readFire(reader: Reader, sheet: ExcelJS.Worksheet, place: string) {
       });
       continue;
     }
+    const line = startsWithAny(label, FIRE_HEADING_WORDS);
+    if (line) {
+      readExisting(row, line[1], `${place}, ${label}`);
+      continue;
+    }
     const match = startsWithAny(label, FIRE_LINE_WORDS);
-    if (!match) continue;
+    if (!match) {
+      if (!pastLastItem) continue;
+      const where = `${place}, ${label}`;
+      const amount = rupees(reader, own(sheet, row, sumColumn), where);
+      const existing = existingColumn
+        ? rupees(reader, own(sheet, row, existingColumn), `${where} (existing)`)
+        : null;
+      if (amount === null && existing === null) continue;
+      if (extras.length >= MAX_FIRE_EXTRAS) {
+        reader.warnings.push(`${where}: only ${MAX_FIRE_EXTRAS} added items are read.`);
+        continue;
+      }
+      extras.push({ description: clip(reader, label, where), amount, existing });
+      continue;
+    }
     const key = match[1];
+    if (key === 'OTHER') pastLastItem = true;
     const item = FIRE_ITEMS.find((candidate) => candidate.key === key);
     const where = `${place}, ${item?.number ?? ''} ${item?.label ?? key}`;
+    if (item) readExisting(row, item.group, where);
     const amount = rupees(reader, own(sheet, row, sumColumn), where);
     let sqFt: string | null = null;
     let rate: string | null = null;
@@ -278,7 +339,17 @@ function readFire(reader: Reader, sheet: ExcelJS.Worksheet, place: string) {
     if (furniture) furniture.amount = amount;
     else fire.push({ key: 'FFF', sqFt: null, ratePerSqFt: null, amount });
   }
-  return { fire, buildings, sumColumn };
+  return {
+    fire,
+    buildings,
+    extras,
+    sumColumn,
+    existingColumn,
+    existingLines: [...existingLines].map(([group, value]) => ({
+      group,
+      amount: value.toFixed(),
+    })),
+  };
 }
 
 function readRisk(reader: Reader, sheet: ExcelJS.Worksheet, place: string) {
@@ -306,7 +377,12 @@ function readRisk(reader: Reader, sheet: ExcelJS.Worksheet, place: string) {
 }
 
 /** The other sections of a Data Sheet: their lines, and the sum insured "as per annexure". */
-function readSections(reader: Reader, sheet: ExcelJS.Worksheet, sumColumn: number) {
+function readSections(
+  reader: Reader,
+  sheet: ExcelJS.Worksheet,
+  sumColumn: number,
+  existingColumn: number | null,
+) {
   const titles: { row: number; code: OtherSection }[] = [];
   // After the Fire table, before the risk features.
   const start = (findRow(sheet, 'Total sum insured', { column: 2, prefix: true }) ?? 0) + 1;
@@ -318,37 +394,49 @@ function readSections(reader: Reader, sheet: ExcelJS.Worksheet, sumColumn: numbe
     if (match) titles.push({ row, code: match[1] });
   }
   const sections: DataSheetImport['sections'] = [];
+  const existing: NonNullable<DataSheetImport['existing']>['sections'] = [];
   titles.forEach(({ row: title, code }, index) => {
     const last = (titles[index + 1]?.row ?? features) - 1;
     const lines: Record<string, string> = {};
     let proposed1: string | null = null;
+    const existingLines: Record<string, string> = {};
+    let existingAmount: string | null = null;
     const where = (label: string) => `${sheet.name}, ${label}`;
     for (let row = title + 1; row <= last; row += 1) {
       const label = own(sheet, row, 2);
       if (!label || labelKey(label) === 'description') continue;
-      const value = own(sheet, row, sumColumn);
-      if (!value) continue;
       const known = SECTION_LINES[code as SectionWithLines]?.find((line) =>
         labelKey(label).startsWith(labelKey(line.label)),
       );
+      const whole = /^(as per annexure|sum insured)/.test(labelKey(label));
+      const readAt = (column: number, kind: string) => {
+        const value = own(sheet, row, column);
+        if (!value) return null;
+        if (known?.kind !== 'count') return rupees(reader, value, `${where(label)}${kind}`);
+        const count = numberOf(value);
+        if (count?.isInteger()) return count.toFixed();
+        reader.warnings.push(`${where(label)}${kind}: "${value}" is not a number; left blank.`);
+        return null;
+      };
+      if (!known && !whole) continue;
+      const value = readAt(sumColumn, '');
+      const before = existingColumn ? readAt(existingColumn, ' (existing)') : null;
       if (known) {
-        if (known.kind === 'count') {
-          const count = numberOf(value);
-          if (count?.isInteger()) lines[known.key] = count.toFixed();
-          else reader.warnings.push(`${where(label)}: "${value}" is not a number; left blank.`);
-        } else {
-          const amount = rupees(reader, value, where(label));
-          if (amount) lines[known.key] = amount;
-        }
-      } else if (labelKey(label).startsWith('as per annexure')) {
-        proposed1 = rupees(reader, value, where(label));
+        if (value) lines[known.key] = value;
+        if (before) existingLines[known.key] = before;
+      } else {
+        proposed1 = value ?? proposed1;
+        existingAmount = before ?? existingAmount;
       }
+    }
+    if (Object.keys(existingLines).length > 0 || existingAmount !== null) {
+      existing.push({ code, amount: existingAmount, lines: existingLines });
     }
     if (Object.keys(lines).length > 0 || proposed1 !== null) {
       sections.push({ code, lines, proposed1, annexure: [] });
     }
   });
-  return sections;
+  return { sections, existing };
 }
 
 /** The Annexure sheet's item grids, by section. */
@@ -501,10 +589,39 @@ export async function readDataSheetWorkbook(
     );
   }
   let sections: DataSheetImport['sections'] = [];
+  let existing: DataSheetImport['existing'] = null;
   const read = sheets.map((sheet, index) => {
     const place = sheets.length > 1 ? sheet.name : 'Data Sheet';
-    const { fire, buildings, sumColumn } = readFire(reader, sheet, place);
-    const found = readSections(reader, sheet, sumColumn);
+    const { fire, buildings, extras, sumColumn, existingColumn, existingLines } = readFire(
+      reader,
+      sheet,
+      place,
+    );
+    const { sections: found, existing: sectionsBefore } = readSections(
+      reader,
+      sheet,
+      sumColumn,
+      existingColumn,
+    );
+    // The expiring policy is the case's: from the first sheet, which has its column.
+    if (index === 0) {
+      const amountBeside = (label: string) => {
+        const text = valueBeside(sheet, label);
+        return text ? rupees(reader, text, label) : null;
+      };
+      const before = {
+        insurer: valueBeside(sheet, EXPIRING_LABELS.insurer),
+        policyNumber: valueBeside(sheet, EXPIRING_LABELS.policyNumber),
+        netPremium: amountBeside(EXPIRING_LABELS.netPremium),
+        premiumInclGst: amountBeside(EXPIRING_LABELS.premiumInclGst),
+        fireLines: existingLines,
+        sections: sectionsBefore,
+      };
+      const given = Object.values(before).some((value) =>
+        Array.isArray(value) ? value.length > 0 : value !== null,
+      );
+      if (given) existing = before;
+    }
     // The other sections are the case's: taken from the first sheet that has them.
     if (sections.length === 0) sections = found;
     else if (found.length > 0) {
@@ -520,6 +637,7 @@ export async function readDataSheetWorkbook(
       index,
       buildings,
       fire,
+      extras,
       hypothecation: hypothecation ? clip(reader, hypothecation, `${place}, Hypothecation`) : null,
       openStock: openStock ? clip(reader, openStock, `${place}, Stock kept at open space`) : null,
       risk: readRisk(reader, sheet, place),
@@ -549,6 +667,7 @@ export async function readDataSheetWorkbook(
         suggestedLocationId: suggested[index] ?? null,
       })),
       sections,
+      existing,
       warnings: reader.warnings,
     },
   };

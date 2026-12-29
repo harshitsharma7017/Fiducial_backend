@@ -12,7 +12,10 @@ import {
 
 // Requirement 7.2: every allowed change, written out once.
 const ALLOWED: ReadonlyArray<[InsurerStatus, InsurerStatus]> = [
-  ['NOT_SENT', 'SENT'],
+  // An answer can come without the RFQ mailed from here (client review, 28 Dec 2026).
+  ...(['SENT', 'QUOTED', 'DECLINED', 'NO_RESPONSE'] as const).map(
+    (to) => ['NOT_SENT', to] as [InsurerStatus, InsurerStatus],
+  ),
   ...(['SENT', 'REMINDED'] as const).flatMap((from) =>
     (['REMINDED', 'QUOTED', 'DECLINED', 'NO_RESPONSE'] as const).map(
       (to) => [from, to] as [InsurerStatus, InsurerStatus],

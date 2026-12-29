@@ -27,12 +27,16 @@ export interface ClientDoc {
   nameKey: string;
   /** Upper case without spaces. Null for an insured without GST registration. */
   gstin: string | null;
+  /** Further GST registrations; missing on older clients. */
+  otherGstins?: string[];
   address: AddressDoc;
   contacts: ContactDoc[];
   /** Null until known (clients migrated from another system may arrive without it). */
   natureOfBusiness: string | null;
   /** The occupancy as it was in the active master when chosen; null until known. */
   occupancy: OccupancyRefDoc | null;
+  /** Further occupancies; missing on older clients. */
+  otherOccupancies?: OccupancyRefDoc[];
   /** KYC: the PAN, or null. */
   pan: string | null;
   /** KYC: the Aadhaar number, encrypted (field-crypto); never sent to the browser as is. */
@@ -81,10 +85,12 @@ const clientSchema = new Schema<ClientDoc>(
     name: { type: String, required: true, trim: true, maxlength: 200 },
     nameKey: { type: String, required: true },
     gstin: { type: String, default: null, match: /^[0-9A-Z]{15}$/ },
+    otherGstins: { type: [{ type: String, match: /^[0-9A-Z]{15}$/ }], default: undefined },
     address: { type: addressSchema, required: true },
     contacts: { type: [contactSchema], default: [] },
     natureOfBusiness: { type: String, default: null, maxlength: 300 },
     occupancy: { type: occupancyRefSchema, default: null },
+    otherOccupancies: { type: [occupancyRefSchema], default: undefined },
     pan: { type: String, default: null, match: /^[A-Z]{5}\d{4}[A-Z]$/ },
     aadhaarCipher: { type: String, default: null },
     aadhaarLast4: { type: String, default: null, match: /^\d{4}$/ },
@@ -99,6 +105,8 @@ clientSchema.index(
   { gstin: 1 },
   { unique: true, partialFilterExpression: { gstin: { $type: 'string' } } },
 );
+// Finding the client a further registration belongs to.
+clientSchema.index({ otherGstins: 1 }, { sparse: true });
 // The list's name order, with the id breaking ties for the cursor.
 clientSchema.index({ nameKey: 1, _id: 1 });
 

@@ -11,6 +11,8 @@ import {
   liabilityMissing,
   liabilityPremium,
   liabilityStage,
+  printOptionsOf,
+  type DataSheetVersionsResponse,
   type CreateLiabilityCaseRequest,
   type LiabilityCase,
   type LiabilityCaseSummary,
@@ -30,6 +32,11 @@ import { writeAudit } from '../audit/audit.service.ts';
 import { catalogItems, taxRatePercentOn } from '../catalog/catalog.service.ts';
 import { ClientModel } from '../clients/client.model.ts';
 import type { Actor } from '../clients/clients.service.ts';
+import {
+  caseAtVersion,
+  dataSheetVersions,
+  reviseDataSheet,
+} from '../data-sheet-versions/data-sheet-versions.ts';
 import { InsurerModel } from '../insurers/insurer.model.ts';
 import { CounterModel } from '../proposals/proposal.model.ts';
 import { usersWithPermission } from '../roles/roles.service.ts';
@@ -62,9 +69,12 @@ async function nextReference(
 const recordOf = (value: Map<string, string> | Record<string, string> | null | undefined) =>
   value instanceof Map ? Object.fromEntries(value) : { ...(value ?? {}) };
 
-/** The RFQ has gone to an insurer, as on the other lines: the Data Sheet is then locked. */
-const isLocked = (doc: Pick<LiabilityCaseDoc, 'rfqInsurers'>) =>
-  doc.rfqInsurers.some((item) => item.sentOn !== null);
+/** The RFQ, at this version of the Data Sheet, has gone to an insurer. */
+const isSent = (doc: Pick<LiabilityCaseDoc, 'rfqInsurers'>) =>
+  (doc.rfqInsurers ?? []).some((item) => item.sentOn !== null);
+
+/** The policy number is recorded: the Data Sheet is then locked, as on Property. */
+const isPlaced = (doc: Pick<LiabilityCaseDoc, 'placement'>) => Boolean(doc.placement?.policyNumber);
 
 const quotedAny = (doc: Pick<LiabilityCaseDoc, 'quotes'>) =>
   doc.quotes.some((quote) => quote.premiums.some((premium) => premium.netPremium));
@@ -145,12 +155,14 @@ export async function toLiabilityCase(doc: LiabilityCaseDoc): Promise<LiabilityC
     type: doc.type,
     stage: liabilityStage({
       missing,
-      rfqSent: isLocked(doc),
+      rfqSent: isSent(doc),
       quoted: quotedAny(doc),
       recommended: doc.recommendedInsurerId !== null,
       placement,
     }),
-    locked: isLocked(doc),
+    locked: isPlaced(doc),
+    dataSheetVersion: doc.dataSheetVersion ?? 1,
+    print: printOptionsOf(doc.print),
     client: {
       id: doc.clientId.toHexString(),
       name: client?.name ?? 'Unknown client',
@@ -206,8 +218,15 @@ export async function toLiabilityCase(doc: LiabilityCaseDoc): Promise<LiabilityC
   };
 }
 
-export async function getLiabilityCase(id: string): Promise<LiabilityCase> {
-  return toLiabilityCase(await loadCase(id));
+/** The case; with a version, as its Data Sheet stood at that version. */
+export async function getLiabilityCase(id: string, version?: number): Promise<LiabilityCase> {
+  return toLiabilityCase(await caseAtVersion('LIABILITY', await loadCase(id), version));
+}
+
+/** The versions of the case's Data Sheet. */
+export async function liabilityDataSheetVersions(id: string): Promise<DataSheetVersionsResponse> {
+  const doc = await loadCase(id);
+  return dataSheetVersions('LIABILITY', doc._id, doc.dataSheetVersion ?? 1);
 }
 
 export async function listLiabilityCases(
@@ -237,7 +256,7 @@ export async function listLiabilityCases(
         type: doc.type,
         stage: liabilityStage({
           missing,
-          rfqSent: isLocked(doc),
+          rfqSent: isSent(doc),
           quoted: quotedAny(doc),
           recommended: doc.recommendedInsurerId !== null,
           placement: doc.placement ?? null,
@@ -399,10 +418,10 @@ export async function saveLiabilityDataSheet(
   actor: Actor,
 ): Promise<LiabilityCase> {
   const before = await loadCase(id);
-  if (isLocked(before)) {
+  if (isPlaced(before)) {
     throw conflict(
       ERROR_CODES.CONFLICT,
-      'The RFQ has been sent to insurers, so the Data Sheet is locked. Clear the sent dates on the Insurers and RFQ tab to change it.',
+      'The policy is placed, so the Data Sheet can no longer be changed.',
     );
   }
   const known = answerKeysOf(before.product);
@@ -433,14 +452,25 @@ export async function saveLiabilityDataSheet(
   );
   const placementKept =
     before.placement && lineKept(before.placement.optionId, before.placement.variantId ?? null);
+  const sheet = {
+    ...input,
+    answers,
+    existing: continuesPolicy(before.type) ? input.existing : null,
+  };
+  const actorId = new Types.ObjectId(actor.id);
+  const revision = reviseDataSheet(
+    'LIABILITY',
+    before,
+    await toLiabilityCase(before),
+    sheet,
+    actorId,
+  );
   await withTransaction(async (session) => {
-    await LiabilityCaseModel.updateOne(
-      { _id: before._id },
+    const saved = await LiabilityCaseModel.updateOne(
+      { _id: before._id, ...revision.guard },
       {
         $set: {
-          ...input,
-          answers,
-          existing: continuesPolicy(before.type) ? input.existing : null,
+          ...sheet,
           quotes: before.quotes.map((quote) => ({
             insurerId: quote.insurerId,
             paymentInFavourOf: quote.paymentInFavourOf,
@@ -453,11 +483,13 @@ export async function saveLiabilityDataSheet(
           })),
           // The option accepted was removed: the placement is chosen again.
           ...(before.placement && !placementKept ? { placement: null } : {}),
-          updatedBy: new Types.ObjectId(actor.id),
+          ...revision.set,
+          updatedBy: actorId,
         },
       },
       { session },
     );
+    await revision.keep(saved.matchedCount, session);
     await writeAudit(
       {
         userId: actor.id,

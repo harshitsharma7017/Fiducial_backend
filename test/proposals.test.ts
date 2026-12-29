@@ -201,13 +201,14 @@ describe('new-business proposals', () => {
     expect(JSON.stringify(blank.body.details)).toContain('Enter the end of the policy period');
   });
 
-  it('refuses a client whose occupancy is not recorded yet', async () => {
+  it('starts a case for a client whose occupancy is not recorded yet, and asks for it on the RFQ', async () => {
     const pending = await request(app)
       .post('/api/v1/clients')
       .set(bearer(admin))
       .send({
         name: 'Occupancy Pending Co',
         gstin: '',
+        pan: 'AAAPL1234C',
         address: { line1: 'a', line2: '', city: 'Pune', state: 'Maharashtra', pincode: '411001' },
         contacts: [],
         natureOfBusiness: '',
@@ -224,11 +225,10 @@ describe('new-business proposals', () => {
         policyStart: '2026-12-01',
         policyEnd: '2027-11-30',
       })
-      .expect(400);
-    expect(response.body.details[0]).toMatchObject({
-      path: 'clientId',
-      message: expect.stringContaining('no occupancy recorded'),
-    });
+      .expect(201);
+    expect(response.body.missing).toContain(
+      'Add the client’s occupancy (Masters → Clients): the RFQ prints it.',
+    );
   });
 
   it("refuses another client's locations", async () => {
@@ -238,6 +238,7 @@ describe('new-business proposals', () => {
       .send({
         name: 'Other Co',
         gstin: '',
+        pan: 'AAAPL1234C',
         address: { line1: 'a', line2: '', city: 'Pune', state: 'Maharashtra', pincode: '411001' },
         contacts: [],
         natureOfBusiness: 'x',
@@ -532,8 +533,13 @@ describe('new-business proposals', () => {
       .flatMap((row) => (Array.isArray(row) ? [row.slice(1, 6)] : []));
     const find = (label: string) => rows.find((row) => row[1] === label);
     // D1: each building is a row under the Building heading (no S No), priced area × rate.
-    expect(find('Building 1')).toEqual([undefined, 'Building 1', 31.5]);
-    expect(find('Building 2')).toEqual([undefined, 'Building 2', 31.5]);
+    const measured = '(10.50 sq ft × ₹3 per sq ft)';
+    expect(find(`Building 1 ${measured}`)?.slice(0, 3)).toEqual([
+      undefined,
+      `Building 1 ${measured}`,
+      31.5,
+    ]);
+    expect(find(`Building 2 ${measured}`)?.[2]).toBe(31.5);
     // The Building heading's subtotal is both buildings: 63.
     expect(
       find(
@@ -1223,7 +1229,7 @@ describe('new-business proposals', () => {
     expect(saved.body.missing).toEqual([]);
   });
 
-  it('chooses insurers, marks the RFQ sent, and locks the Data Sheet', async () => {
+  it('chooses insurers, marks the RFQ sent, and keeps each version of the Data Sheet', async () => {
     const { body: proposal } = await create().expect(201);
     await request(app)
       .put(`/api/v1/proposals/${proposal.id}/insurers`)
@@ -1272,7 +1278,12 @@ describe('new-business proposals', () => {
       .set(bearer(placement))
       .send({ insurerIds: [insurers[0]] })
       .expect(200);
-    expect(sent.body).toMatchObject({ stage: 'RFQ_SENT', locked: true });
+    expect(sent.body).toMatchObject({
+      stage: 'RFQ_SENT',
+      issued: true,
+      locked: false,
+      dataSheetVersion: 1,
+    });
     // Marked by hand: sent outside the app, quotes due on the case's due date.
     expect(sent.body.insurers[0]).toMatchObject({
       status: 'SENT',
@@ -1296,17 +1307,44 @@ describe('new-business proposals', () => {
     const audit = await AuditLogModel.findOne({ action: 'RFQ_SENT', entityId: proposal.id }).lean();
     expect(audit?.after).toMatchObject({ stage: 'RFQ_SENT' });
 
-    const lockedSave = await request(app)
-      .put(`/api/v1/proposals/${proposal.id}/data-sheet`)
-      .set(bearer(manager))
-      .send(dataSheet())
-      .expect(409);
-    expect(lockedSave.body.code).toBe('PROPOSAL_LOCKED');
+    // A changed Data Sheet is version 2; the one the insurer has is kept (28 Dec 2026).
+    const save = (body: object) =>
+      request(app)
+        .put(`/api/v1/proposals/${proposal.id}/data-sheet`)
+        .set(bearer(manager))
+        .send(body);
+    const revised = await save(
+      dataSheet({ dueDate: futureDate(7), sections: [], fireOption2: [] }),
+    ).expect(200);
+    expect(revised.body.dataSheetVersion).toBe(2);
+    expect(revised.body.activity[0].message).toBe('Data Sheet revised: version 2');
+    // Saved again unchanged: still version 2.
+    const same = await save(
+      dataSheet({ dueDate: futureDate(7), sections: [], fireOption2: [] }),
+    ).expect(200);
+    expect(same.body.dataSheetVersion).toBe(2);
+    const versions = await request(app)
+      .get(`/api/v1/proposals/${proposal.id}/data-sheet/versions`)
+      .set(bearer(readOnly))
+      .expect(200);
+    expect(versions.body).toMatchObject({
+      current: 2,
+      items: [{ version: 1, replacedBy: 'Test User' }],
+    });
+    // The insurer that has version 1 can be sent the RFQ again.
+    expect(revised.body.insurers.map((i: { rfqDue: boolean }) => i.rfqDue)).toEqual([true, true]);
     await request(app)
       .put(`/api/v1/proposals/${proposal.id}/insurers`)
       .set(bearer(manager))
       .send({ insurerIds: [insurers[1]] })
       .expect(409);
+    // The RFQ of version 2 needs its own approval before it goes out.
+    await request(app)
+      .post(`/api/v1/proposals/${proposal.id}/rfq/sent`)
+      .set(bearer(placement))
+      .send({ insurerIds: insurers })
+      .expect(409);
+    await approveRfq(app, proposal.id as string, manager, approver);
     const both = await request(app)
       .post(`/api/v1/proposals/${proposal.id}/rfq/sent`)
       .set(bearer(placement))

@@ -481,7 +481,8 @@ describe('QC-4, QC-5: the export', () => {
     const filled = new ExcelJS.Workbook();
     await filled.xlsx.load(file.body as ArrayBuffer);
     expect(filled.worksheets.map((sheet) => sheet.name)).toEqual(
-      original.worksheets.map((sheet) => sheet.name),
+      // The expiring policy follows the template's own sheets.
+      [...original.worksheets.map((sheet) => sheet.name), 'expiring policy'],
     );
 
     const premium = filled.getWorksheet('premium details')!;
@@ -562,15 +563,34 @@ describe('B2: terrorism premium per insurer', () => {
   });
 });
 
-describe('B5: inclusion cannot change once the RFQ has gone to an insurer', () => {
-  it('refuses to mark a section not required after quotes are saved, so the QCR rows and totals stay consistent', async () => {
+describe('B5: a section left out after quotes are saved', () => {
+  it('makes the Data Sheet’s next version, and the QCR rows and totals stay consistent', async () => {
     const before = await qcr();
-    // The Data Sheet locks when the RFQ goes out (quotes can only come after), so a section
-    // cannot become Not required under saved quotes: the QCR never hides a quoted section.
-    const refused = await saveDataSheet(false).expect(409);
-    expect(refused.body.message).toBe(
-      'The RFQ has gone to an insurer, so the Data Sheet can no longer change.',
-    );
+    // Money is taken out under the quotes saved: version 2, with Money in no row and no total.
+    const revised = await saveDataSheet(false).expect(200);
+    expect(revised.body).toMatchObject({ issued: true, locked: false, dataSheetVersion: 2 });
+    const without = (await qcr()).options.find((o: { option: string }) => o.option === 'P1');
+    expect(without.sections.map((section: { code: string }) => section.code)).toEqual(['FIRE']);
+    for (const quote of without.quotes as Array<{
+      premiums: { premium: string | null }[];
+      totals: { net: string };
+      terrorismExtra: string | null;
+      totalsWithTerrorism: { net: string } | null;
+      deviations: string[];
+    }>) {
+      const rows = quote.premiums.reduce((sum, row) => sum + Number(row.premium ?? 0), 0);
+      expect(Number(quote.totals.net)).toBeCloseTo(rows, 2);
+      if (quote.terrorismExtra !== null && quote.totalsWithTerrorism) {
+        expect(rows + Number(quote.terrorismExtra)).toBeCloseTo(
+          Number(quote.totalsWithTerrorism.net),
+          2,
+        );
+      }
+      expect(quote.deviations).toContain('Money: quoted, no longer asked for (not in the total)');
+    }
+    // Asked for again: the same figures as before.
+    const again = await saveDataSheet(true).expect(200);
+    expect(again.body.dataSheetVersion).toBe(3);
     const after = await qcr();
     expect(after.options).toEqual(before.options);
     const p1 = after.options.find((o: { option: string }) => o.option === 'P1');

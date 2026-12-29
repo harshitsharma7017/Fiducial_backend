@@ -188,7 +188,7 @@ describe('liability cases', () => {
     expect(flat(sheets)).toContain('Steel fabrication');
   });
 
-  it('locks the Data Sheet once the RFQ goes out, and takes quotes from its insurers only', async () => {
+  it('keeps the Data Sheet open once the RFQ goes out, and takes quotes from its insurers only', async () => {
     const [alpha, beta, gamma] = world.insurers as [string, string, string];
     const sent = await request(app)
       .put(c('/rfq'))
@@ -201,12 +201,15 @@ describe('liability cases', () => {
       })
       .expect(200);
     record = sent.body as LiabilityCase;
-    expect(record.locked).toBe(true);
-    await request(app)
+    // Saved without a change, it stays the version the insurers were sent.
+    expect(record).toMatchObject({ locked: false, dataSheetVersion: 1 });
+    const same = await request(app)
       .put(c('/data-sheet'))
       .set(bearer(world.manager))
       .send(sheetOf(record))
-      .expect(409);
+      .expect(200);
+    expect(same.body.dataSheetVersion).toBe(1);
+    expect(same.body.rfqInsurers[0].sentOn).toBe('2026-12-18');
     const rfq = flat(await texts('rfq'));
     expect(rfq).toContain('Insurer Response');
     expect(rfq).toContain('Contractual Liability');
