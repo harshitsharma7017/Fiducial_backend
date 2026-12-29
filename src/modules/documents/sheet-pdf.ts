@@ -133,19 +133,34 @@ const MIN_COLUMN_POINTS = 62;
  * narrower than MIN_COLUMN_POINTS (or its own width, if less); the room that takes comes from the
  * wider columns (descriptions), which wrap.
  */
-function fitWidths(natural: readonly number[]): number[] {
+function fitWidths(natural: readonly number[], available: number): number[] {
   const total = natural.reduce((sum, width) => sum + width, 0);
-  const scale = Math.min(1, CONTENT_WIDTH / total);
+  const scale = Math.min(1, available / total);
   const floor = natural.map((width) => Math.min(width, MIN_COLUMN_POINTS));
   const widths = natural.map((width, index) => Math.max(width * scale, floor[index] ?? 0));
-  const excess = widths.reduce((sum, width) => sum + width, 0) - CONTENT_WIDTH;
+  const excess = widths.reduce((sum, width) => sum + width, 0) - available;
   if (excess <= 0) return widths;
   // Taken from each column in proportion to what it has above its floor.
   const spare = widths.map((width, index) => width - (floor[index] ?? 0));
   const room = spare.reduce((sum, value) => sum + value, 0);
-  return widths.map((width, index) =>
-    room > 0 ? width - (excess * (spare[index] ?? 0)) / room : (width * CONTENT_WIDTH) / total,
-  );
+  // Too many columns for even their narrowest widths: all of them shrink alike. Taking the excess
+  // from the wide ones alone would leave those no width, and every row pages tall.
+  if (room <= excess) return natural.map((width) => width * scale);
+  return widths.map((width, index) => width - (excess * (spare[index] ?? 0)) / room);
+}
+
+/**
+ * Whether a sheet is printed on its side: its columns, each at the narrowest it can be read, are
+ * more than a portrait page holds (a member list with salaries and nominees).
+ */
+function isWide(sheet: ExcelJS.Worksheet): boolean {
+  const { from, to } = printColumns(sheet);
+  let narrowest = 0;
+  for (let column = from; column <= to; column += 1) {
+    const { hidden, width = DEFAULT_COLUMN_WIDTH } = sheet.getColumn(column);
+    if (!hidden) narrowest += Math.min(width * POINTS_PER_CHARACTER, MIN_COLUMN_POINTS);
+  }
+  return narrowest > CONTENT_WIDTH;
 }
 
 /** The add-on tick, drawn (the bundled font has no ✓ glyph). */
@@ -221,10 +236,12 @@ function sheetTable(sheet: ExcelJS.Worksheet): Content {
     (total, width) => total + width * POINTS_PER_CHARACTER,
     0,
   );
-  const scale = Math.min(1, CONTENT_WIDTH / naturalWidth);
-  const widths = fitWidths(characterWidths.map((width) => width * POINTS_PER_CHARACTER)).map(
-    (width) => width - 4,
-  );
+  const available = isWide(sheet) ? PAGE.height - MARGIN.left - MARGIN.right : CONTENT_WIDTH;
+  const scale = Math.min(1, available / naturalWidth);
+  const widths = fitWidths(
+    characterWidths.map((width) => width * POINTS_PER_CHARACTER),
+    available,
+  ).map((width) => width - 4);
   // One size for every sheet and cell, so the document reads the same throughout; a template
   // title set larger than the body (11 pt) is a little larger.
   const fontSize = DOCUMENT_FONT.table;
@@ -345,6 +362,8 @@ function sheetTable(sheet: ExcelJS.Worksheet): Content {
         ],
       };
       if (fill) result.fillColor = fill;
+      const vertical = cell.alignment?.vertical;
+      if (vertical === 'middle' || vertical === 'bottom') result.verticalAlignment = vertical;
       const indent = cell.alignment?.indent ?? 0;
       const effectiveIndent = subLetter && column === secondCol ? Math.max(indent, 1.5) : indent;
       if (effectiveIndent > 0 && result.alignment === 'left') {
@@ -402,6 +421,9 @@ function sheetTable(sheet: ExcelJS.Worksheet): Content {
   };
 }
 
+const orientationOf = (sheet: ExcelJS.Worksheet) =>
+  isWide(sheet) ? ('landscape' as const) : ('portrait' as const);
+
 export interface PdfOptions {
   /** Sheets to print, in order; the workbook's order when not given. */
   sheets?: readonly ExcelJS.Worksheet[];
@@ -422,7 +444,8 @@ export async function workbookToPdf(
   const logoImage = logoDataUrl(options.letterhead.logo);
 
   const content: Content[] = sheets.flatMap((sheet, index): Content[] => {
-    const pageBreak = index > 0 ? { pageBreak: 'before' as const } : {};
+    const pageBreak =
+      index > 0 ? { pageBreak: 'before' as const, pageOrientation: orientationOf(sheet) } : {};
     if (options.withoutHeading?.includes(sheet))
       return [{ stack: [sheetTable(sheet)], ...pageBreak }];
     return [{ ...sheetHeading(sheet.name), ...pageBreak }, sheetTable(sheet)];
@@ -430,7 +453,7 @@ export async function workbookToPdf(
 
   const definition: TDocumentDefinitions = {
     pageSize: 'A4',
-    pageOrientation: 'portrait',
+    pageOrientation: sheets[0] ? orientationOf(sheets[0]) : 'portrait',
     pageMargins: [MARGIN.left, MARGIN.top, MARGIN.right, MARGIN.bottom],
     info: { title: options.title, creator: 'Fiducial', producer: 'Fiducial' },
     defaultStyle: {
@@ -440,10 +463,12 @@ export async function workbookToPdf(
       color: DOCUMENT_COLORS.ink,
     },
     watermark: { ...WATERMARK },
-    header: () => documentHeader(logoImage, options.letterhead.brand),
+    header: (_page: number, _pages: number, size: { width: number }) =>
+      documentHeader(logoImage, options.letterhead.brand, size.width),
     footer: (page: number, pages: number) =>
       documentFooter(options.footer, page, pages, options.letterhead.brand),
-    background: () => documentBackground(),
+    background: (_page: number, size: { width: number; height: number }) =>
+      documentBackground(size),
     content,
   };
   return Buffer.from(await pdfmake.createPdf(definition).getBuffer());
@@ -485,19 +510,20 @@ export function sheetHeading(name: string) {
  * The Fiducial letterhead's logo, bundled with the app as data/letterhead/logo.png (or .jpg).
  * Without it, the logo of the client's uploaded template is used.
  */
-const BRAND_LOGO = ((): string | null => {
+export function bundledLogo(): Letterhead['logo'] {
   for (const extension of ['png', 'jpg']) {
     try {
       const data = readFileSync(
         new URL(`../../../data/letterhead/logo.${extension}`, import.meta.url),
       );
-      return logoDataUrl({ data, extension });
+      return { data, extension };
     } catch {
       // Not bundled in this format.
     }
   }
   return null;
-})();
+}
+const BRAND_LOGO = logoDataUrl(bundledLogo());
 
 /**
  * The letterhead at the top of every page of every generated PDF (Q2), as the Fiducial letterhead
@@ -508,6 +534,7 @@ const BRAND_LOGO = ((): string | null => {
 export function documentHeader(
   logoImage: string | null,
   brand: DocumentBrandInput = DEFAULT_DOCUMENT_BRAND,
+  pageWidth: number = PAGE.width,
 ): Content {
   const logo = BRAND_LOGO ?? logoImage;
   return {
@@ -542,7 +569,7 @@ export function documentHeader(
             type: 'line',
             x1: -MARGIN.left,
             y1: 10,
-            x2: PAGE.width - MARGIN.left,
+            x2: pageWidth - MARGIN.left,
             y2: 10,
             lineWidth: 1.25,
             lineColor: DOCUMENT_COLORS.rule,
@@ -613,8 +640,10 @@ export function documentFooter(
 }
 
 /** The letterhead's corner accent: a green and a navy triangle at the bottom right of each page. */
-export function documentBackground(): Content {
-  const { width, height } = PAGE;
+export function documentBackground({
+  width,
+  height,
+}: { width: number; height: number } = PAGE): Content {
   const triangle = (run: number, rise: number, color: string) => ({
     type: 'polyline' as const,
     closePath: true,

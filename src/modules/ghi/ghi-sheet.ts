@@ -45,7 +45,24 @@ export const referenceRow = (reference: string): SheetRow => ({
 export interface SheetRow {
   cells: SheetCell[];
   style?: RowStyle;
+  /** The first cell runs across this many columns (the ones after it are left null). */
+  lead?: number;
+  /** The cells shaded as changed: a proposed term unlike the one on the existing policy. */
+  changed?: number[];
 }
+
+/** Whether a proposed term differs from the existing policy's; the same words in another case do not. */
+export function differs(existing: string | null, proposed: string | null): boolean {
+  const plain = (value: string | null) => (value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const next = plain(proposed);
+  return next !== plain(existing) && !/^(as per|same as) (the )?(expiring|existing)/.test(next);
+}
+
+/** Printed above lines with a shaded Proposed cell. */
+export const CHANGED_NOTE: SheetRow = {
+  cells: ['Shaded in the Proposed column: different from the existing policy.'],
+  style: 'note',
+};
 
 export interface SheetModel {
   name: string;
@@ -112,13 +129,14 @@ export function toWorkbook(model: DocumentModel): ExcelJS.Workbook {
         rowModel.cells.map((cell) => (isMoney(cell) ? Number(cell.money) : cell)),
       );
       // A table row (three cells or more) is centred except its first, text column; a label and
-      // its value keep the value on the left, but amounts and numbers are always centred.
+      // its value keep the value on the left, but amounts, numbers and column headings are always
+      // centred.
       const table = rowModel.cells.length > 2;
       rowModel.cells.forEach((cell, index) => {
         const target = row.getCell(index + 1);
         if (isMoney(cell)) target.numFmt = cell.paise ? PAISE_FORMAT : RUPEES_FORMAT;
         const figure = isMoney(cell) || typeof cell === 'number';
-        const centred = figure || (table && (index > 0 || rowModel.style === 'header'));
+        const centred = figure || rowModel.style === 'header' || (table && index > 0);
         target.alignment = centred
           ? CENTRED
           : { horizontal: 'left', vertical: 'middle', wrapText: true };
@@ -137,6 +155,15 @@ export function toWorkbook(model: DocumentModel): ExcelJS.Workbook {
           };
         }
       }
+      for (const index of rowModel.changed ?? []) {
+        row.getCell(index + 1).fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: NOTE_FILL_ARGB },
+        };
+      }
+      if (rowModel.lead && rowModel.lead > 1)
+        sheet.mergeCells(row.number, 1, row.number, rowModel.lead);
       if (rowModel.style === 'title') {
         row.font = { bold: true, size: 12, color: WHITE };
         row.getCell(1).alignment = CENTRED;
@@ -153,7 +180,7 @@ export function toWorkbook(model: DocumentModel): ExcelJS.Workbook {
         row.font = { bold: true };
         if (rowModel.cells.length === 1 && span > 1)
           sheet.mergeCells(row.number, 1, row.number, span);
-        row.getCell(1).alignment = { horizontal: 'left', vertical: 'top', wrapText: true };
+        row.getCell(1).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
       } else if (rowModel.style === 'reference') {
         row.font = { bold: true };
         if (span > 1) sheet.mergeCells(row.number, 1, row.number, span);
@@ -172,7 +199,10 @@ export function toWorkbook(model: DocumentModel): ExcelJS.Workbook {
       }
     }
     // Every line boxed, then every written cell bold, as the Property and Fire documents.
-    frameSheet(sheet, span);
+    const fillIn = sheetModel.rows.flatMap((rowModel, index) =>
+      rowModel.cells.length > 2 ? [index + 1] : [],
+    );
+    frameSheet(sheet, span, new Set(fillIn));
     // The reference in the corner stands outside the boxed table.
     sheetModel.rows.forEach((rowModel, index) => {
       if (rowModel.style !== 'reference') return;
