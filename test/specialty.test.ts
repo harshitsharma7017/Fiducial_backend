@@ -200,13 +200,20 @@ describe('Engineering, Marine and Miscellaneous cases', () => {
         })
         .expect(200)
     ).body as SpecialtyCase;
-    expect(record.locked).toBe(true);
-    await request(app)
+    expect(record).toMatchObject({ locked: false, dataSheetVersion: 1 });
+    const same = await request(app)
       .put(`${base}/cases/${record.id}/data-sheet`)
       .set(bearer(world.manager))
       .send(sheetOf(record))
-      .expect(409);
+      .expect(200);
+    expect(same.body).toMatchObject({
+      dataSheetVersion: 1,
+      rfqInsurers: [{ sentOn: '2026-12-18' }, { sentOn: '2026-12-18' }],
+    });
     const rfq = await texts(record.id, 'rfq');
+    // The clauses print; the warranties and exclusions stay in the system until switched on.
+    expect(rfq).not.toContain('Warranted cargo carried under clean Lorry Receipt');
+    expect(rfq).not.toContain('Excluding Rejection and Quality losses.');
     expect(rfq).toContain('Insurer Response');
     expect(rfq).toContain('Strikes Clause (Cargo)');
     expect(rfq).toContain('Ref Policy No: New Proposal');

@@ -34,10 +34,11 @@ const pad = (cells: SheetCell[], span: number): SheetCell[] => [
 
 /** "Policy No: Fresh" on new business, the expiring policy's number on a renewal. */
 function policyNoLine(record: WcCase): string {
-  if (continuesPolicy(record.type)) {
-    return `Policy No: ${record.expiringPolicy?.policyNumber ?? 'Renewal'} · Ref: ${record.reference}`;
-  }
-  return `Policy No: Fresh · Ref: ${record.reference}`;
+  const number = continuesPolicy(record.type)
+    ? (record.expiringPolicy?.policyNumber ?? 'Renewal')
+    : 'Fresh';
+  const version = record.dataSheetVersion > 1 ? ` · Version ${record.dataSheetVersion}` : '';
+  return `Policy No: ${number} · Ref: ${record.reference}${version}`;
 }
 
 function insuredRows(record: WcCase, forInsurers: boolean): SheetRow[] {
@@ -96,7 +97,7 @@ function listRows(heading: string, items: readonly string[]): SheetRow[] {
   ];
 }
 
-function expiringRows(record: WcCase): SheetRow[] {
+function expiringRows(record: WcCase, withPremium = true): SheetRow[] {
   const expiring = record.expiringPolicy;
   if (!continuesPolicy(record.type) || !expiring) return [];
   return [
@@ -107,7 +108,7 @@ function expiringRows(record: WcCase): SheetRow[] {
     ...(expiring.policyNumber ? [label('Policy No:', expiring.policyNumber)] : []),
     label('No of persons:', expiring.persons === null ? '—' : String(expiring.persons)),
     label('Sum Insured:', rupees(expiring.sumInsured)),
-    label('Premium incl GST:', rupees(expiring.premiumInclGst)),
+    ...(withPremium ? [label('Premium incl GST:', rupees(expiring.premiumInclGst))] : []),
     label('Coverage option:', expiring.coverageOption ?? '—'),
     label('Claim Amount', rupees(expiring.claimAmount)),
     label('Insurer:', expiring.insurer ?? '—'),
@@ -122,7 +123,11 @@ function dataSheet(record: WcCase): SheetModel {
     name: 'Data Sheet',
     widths: WIDTHS,
     rows: [
-      { cells: [`Ref: ${record.reference} (${WC_TYPE_LABELS[record.type]})`] },
+      {
+        cells: [
+          `Ref: ${record.reference} (${WC_TYPE_LABELS[record.type]})${record.dataSheetVersion > 1 ? ` · Version ${record.dataSheetVersion}` : ''}`,
+        ],
+      },
       { cells: pad(['Data Sheet for Workmen Compensation Insurance'], span), style: 'title' },
       ...insuredRows(record, false),
       {
@@ -155,6 +160,7 @@ function dataSheet(record: WcCase): SheetModel {
         style: 'total',
       },
       ...listRows('Conditions', WC_DATA_SHEET_CONDITIONS),
+      ...expiringRows(record, record.print.lastYearPremium),
     ],
   };
 }
@@ -180,9 +186,9 @@ function rfqSheet(record: WcCase): SheetModel {
         cells: [index + 1, option.label, null],
       })),
       label('Cheque / payment in favour of', ''),
-      ...listRows('Clauses to be attached', record.clauses),
-      ...listRows('Conditions', record.conditions),
-      ...expiringRows(record),
+      ...(record.print.clauses ? listRows('Clauses to be attached', record.clauses) : []),
+      ...(record.print.conditions ? listRows('Conditions', record.conditions) : []),
+      ...expiringRows(record, record.print.lastYearPremium),
     ],
   };
 }
@@ -221,13 +227,15 @@ function qcrSheet(record: WcCase): SheetModel {
       ...(record.categoryDescription ? [label('Category', record.categoryDescription)] : []),
       label('No.of Persons', String(record.totals.persons)),
       label('Total Wages per Month', rupees(record.totals.monthlyWages)),
-      ...employeeRows(record, span),
+      // The last column runs across the rest when there are more insurers than its columns.
+      ...employeeRows(record, WIDTHS.length),
       ...(quotes.length === 0
         ? [label('Insurance Company', 'No quotes recorded yet')]
         : [
             {
               cells: pad(['Insurance Company', null, ...quotes.map((q) => q.insurerName)], span),
               style: 'header' as const,
+              lead: 2,
             },
             {
               cells: pad(
@@ -262,10 +270,13 @@ function qcrSheet(record: WcCase): SheetModel {
                 ],
                 span,
               ),
+              lead: 2,
             },
           ]),
-      ...(lowest.length > 0 ? [{ cells: ['Lowest premium'], style: 'section' as const }] : []),
-      ...lowest,
+      ...(record.print.lowestPremium && lowest.length > 0
+        ? [{ cells: ['Lowest premium'], style: 'section' as const }]
+        : []),
+      ...(record.print.lowestPremium ? lowest : []),
       ...(recommended
         ? [{ cells: ['Our recommendation', recommended.insurerName], style: 'highlight' as const }]
         : []),
@@ -334,7 +345,7 @@ export function wcDocument(record: WcCase, kind: WcDocumentKind): DocumentModel 
           : placementSheet(record);
   return {
     title: `WC ${TITLES[kind]} ${record.reference} — ${record.client.name}`,
-    fileBase: `WC-${TITLES[kind].replace(/\s+/g, '-')}-${record.reference}`,
+    fileBase: `WC-${TITLES[kind].replace(/\s+/g, '-')}-${record.reference}${kind === 'data-sheet' && record.dataSheetVersion > 1 ? `-v${record.dataSheetVersion}` : ''}`,
     sheets: [sheet],
   };
 }

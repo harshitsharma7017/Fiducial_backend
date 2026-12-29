@@ -1,10 +1,12 @@
 import {
   SPECIALTY_PRODUCTS,
   SPECIALTY_TYPES,
+  type PrintOptions,
   type SpecialtyProduct,
   type SpecialtyType,
 } from '../../shared/index.ts';
 import { Schema, model, type Types } from 'mongoose';
+import { printOptionsSchema } from '../data-sheet-versions/data-sheet-versions.ts';
 
 // An Engineering, Marine or Miscellaneous case (CAR / EAR, CPM, Marine open / STOP / specific
 // voyage, Custom Duty, House Holder, Jeweller's Block, Event, Golfer's Indemnity): the client's
@@ -33,6 +35,9 @@ export interface SpecialtyConditionDoc {
   group: string | null;
   label: string;
   detail: string | null;
+  /** Missing on cases older than the QCR's Existing and Proposed ticks: both ticked. */
+  existing?: boolean;
+  proposed?: boolean;
 }
 
 export interface SpecialtyTableDoc {
@@ -109,6 +114,10 @@ export interface SpecialtyCaseDoc {
   notes: string[];
   existing: SpecialtyExistingDoc | null;
   answers: Map<string, string> | Record<string, string>;
+  /** What the case prints; missing on older cases (DEFAULT_PRINT_OPTIONS). */
+  print?: PrintOptions;
+  /** One more each time the Data Sheet changes after its RFQ has gone out; 1 when missing. */
+  dataSheetVersion?: number;
   rfqInsurers: SpecialtyRfqInsurerDoc[];
   quotes: SpecialtyQuoteDoc[];
   recommendedInsurerId: Types.ObjectId | null;
@@ -153,6 +162,8 @@ const conditionSchema = new Schema<SpecialtyConditionDoc>(
     group: nullableString,
     label: { type: String, required: true },
     detail: nullableString,
+    existing: { type: Boolean, default: undefined },
+    proposed: { type: Boolean, default: undefined },
   },
   strict,
 );
@@ -254,6 +265,8 @@ const specialtyCaseSchema = new Schema<SpecialtyCaseDoc>(
     notes: { type: [String], default: [] },
     existing: { type: existingSchema, default: null },
     answers: { type: Map, of: String, default: {} },
+    print: { type: printOptionsSchema, default: undefined },
+    dataSheetVersion: { type: Number, default: undefined, min: 1 },
     rfqInsurers: { type: [rfqInsurerSchema], default: [] },
     quotes: { type: [quoteSchema], default: [] },
     recommendedInsurerId: { type: Schema.Types.ObjectId, ref: 'Insurer', default: null },

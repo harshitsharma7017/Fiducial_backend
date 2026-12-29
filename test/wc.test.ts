@@ -276,14 +276,7 @@ describe('workmen compensation cases', () => {
         ],
       })
       .expect(200);
-    // Sent to an insurer: the Data Sheet is locked, as on the other lines.
-    expect(rfq.body.locked).toBe(true);
-    const locked = await request(app)
-      .put(c('/data-sheet'))
-      .set(bearer(world.manager))
-      .send(sheet())
-      .expect(409);
-    expect(locked.body.message).toContain('Data Sheet is locked');
+    expect(rfq.body).toMatchObject({ locked: false, dataSheetVersion: 1 });
     expect(rfq.body.rfqInsurers).toEqual([
       expect.objectContaining({ insurerId: alpha, sentOn: '2026-11-17' }),
       expect.objectContaining({ insurerId: beta, sentOn: null }),

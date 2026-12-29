@@ -14,6 +14,8 @@ import {
   specialtyStage,
   specialtyTableTotal,
   specialtyTotalSumInsured,
+  printOptionsOf,
+  type DataSheetVersionsResponse,
   type CreateSpecialtyCaseRequest,
   type SpecialtyCase,
   type SpecialtyCaseSummary,
@@ -35,6 +37,11 @@ import { writeAudit } from '../audit/audit.service.ts';
 import { catalogItems, taxRatePercentOn } from '../catalog/catalog.service.ts';
 import { ClientModel } from '../clients/client.model.ts';
 import type { Actor } from '../clients/clients.service.ts';
+import {
+  caseAtVersion,
+  dataSheetVersions,
+  reviseDataSheet,
+} from '../data-sheet-versions/data-sheet-versions.ts';
 import { InsurerModel } from '../insurers/insurer.model.ts';
 import { CounterModel } from '../proposals/proposal.model.ts';
 import { usersWithPermission } from '../roles/roles.service.ts';
@@ -71,9 +78,12 @@ async function nextReference(
 const recordOf = (value: Map<string, string> | Record<string, string> | null | undefined) =>
   value instanceof Map ? Object.fromEntries(value) : { ...(value ?? {}) };
 
-/** The RFQ has gone to an insurer, as on the other lines: the Data Sheet is then locked. */
-const isLocked = (doc: Pick<SpecialtyCaseDoc, 'rfqInsurers'>) =>
-  doc.rfqInsurers.some((item) => item.sentOn !== null);
+/** The RFQ, at this version of the Data Sheet, has gone to an insurer. */
+const isSent = (doc: Pick<SpecialtyCaseDoc, 'rfqInsurers'>) =>
+  (doc.rfqInsurers ?? []).some((item) => item.sentOn !== null);
+
+/** The policy number is recorded: the Data Sheet is then locked, as on Property. */
+const isPlaced = (doc: Pick<SpecialtyCaseDoc, 'placement'>) => Boolean(doc.placement?.policyNumber);
 
 const quotedAny = (doc: Pick<SpecialtyCaseDoc, 'quotes'>) =>
   doc.quotes.some((quote) => quote.premiums.some((premium) => premium.netPremium));
@@ -164,12 +174,14 @@ export async function toSpecialtyCase(doc: SpecialtyCaseDoc): Promise<SpecialtyC
     type: doc.type,
     stage: specialtyStage({
       missing,
-      rfqSent: isLocked(doc),
+      rfqSent: isSent(doc),
       quoted: quotedAny(doc),
       recommended: doc.recommendedInsurerId !== null,
       placement,
     }),
-    locked: isLocked(doc),
+    locked: isPlaced(doc),
+    dataSheetVersion: doc.dataSheetVersion ?? 1,
+    print: printOptionsOf(doc.print),
     client: {
       id: doc.clientId.toHexString(),
       name: client?.name ?? 'Unknown client',
@@ -191,6 +203,8 @@ export async function toSpecialtyCase(doc: SpecialtyCaseDoc): Promise<SpecialtyC
       group: row.group ?? null,
       label: row.label,
       detail: row.detail ?? null,
+      existing: row.existing ?? true,
+      proposed: row.proposed ?? true,
     })),
     tables: doc.tables.map((table) => ({
       id: table.id,
@@ -250,8 +264,15 @@ export async function toSpecialtyCase(doc: SpecialtyCaseDoc): Promise<SpecialtyC
   };
 }
 
-export async function getSpecialtyCase(id: string): Promise<SpecialtyCase> {
-  return toSpecialtyCase(await loadCase(id));
+/** The case; with a version, as its Data Sheet stood at that version. */
+export async function getSpecialtyCase(id: string, version?: number): Promise<SpecialtyCase> {
+  return toSpecialtyCase(await caseAtVersion('SPECIALTY', await loadCase(id), version));
+}
+
+/** The versions of the case's Data Sheet. */
+export async function specialtyDataSheetVersions(id: string): Promise<DataSheetVersionsResponse> {
+  const doc = await loadCase(id);
+  return dataSheetVersions('SPECIALTY', doc._id, doc.dataSheetVersion ?? 1);
 }
 
 export async function listSpecialtyCases(filter: {
@@ -288,7 +309,7 @@ export async function listSpecialtyCases(filter: {
         type: doc.type,
         stage: specialtyStage({
           missing,
-          rfqSent: isLocked(doc),
+          rfqSent: isSent(doc),
           quoted: quotedAny(doc),
           recommended: doc.recommendedInsurerId !== null,
           placement: doc.placement ?? null,
@@ -484,10 +505,10 @@ export async function saveSpecialtyDataSheet(
   actor: Actor,
 ): Promise<SpecialtyCase> {
   const before = await loadCase(id);
-  if (isLocked(before)) {
+  if (isPlaced(before)) {
     throw conflict(
       ERROR_CODES.CONFLICT,
-      'The RFQ has been sent to insurers, so the Data Sheet is locked. Clear the sent dates on the Insurers and RFQ tab to change it.',
+      'The policy is placed, so the Data Sheet can no longer be changed.',
     );
   }
   const known = specialtyAnswerKeysOf(before.product);
@@ -541,17 +562,28 @@ export async function saveSpecialtyDataSheet(
   const lines = new Set([...items, ...input.covers, ...input.excesses].map((row) => row.id));
   const conditionIds = new Set(input.conditions.map((row) => row.id));
   const placementKept = before.placement && options.has(before.placement.optionId);
+  const sheet = {
+    ...input,
+    fields,
+    items,
+    tables,
+    answers,
+    existing: continuesPolicy(before.type) ? input.existing : null,
+  };
+  const actorId = new Types.ObjectId(actor.id);
+  const revision = reviseDataSheet(
+    'SPECIALTY',
+    before,
+    await toSpecialtyCase(before),
+    sheet,
+    actorId,
+  );
   await withTransaction(async (session) => {
-    await SpecialtyCaseModel.updateOne(
-      { _id: before._id },
+    const saved = await SpecialtyCaseModel.updateOne(
+      { _id: before._id, ...revision.guard },
       {
         $set: {
-          ...input,
-          fields,
-          items,
-          tables,
-          answers,
-          existing: continuesPolicy(before.type) ? input.existing : null,
+          ...sheet,
           quotes: before.quotes.map((quote) => ({
             insurerId: quote.insurerId,
             paymentInFavourOf: quote.paymentInFavourOf,
@@ -568,11 +600,13 @@ export async function saveSpecialtyDataSheet(
           })),
           // The option accepted was removed: the placement is chosen again.
           ...(before.placement && !placementKept ? { placement: null } : {}),
-          updatedBy: new Types.ObjectId(actor.id),
+          ...revision.set,
+          updatedBy: actorId,
         },
       },
       { session },
     );
+    await revision.keep(saved.matchedCount, session);
     await writeAudit(
       {
         userId: actor.id,

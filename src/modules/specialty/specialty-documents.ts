@@ -8,6 +8,7 @@ import {
   SPECIALTY_TYPE_LABELS,
   formatDate,
   formatIndianNumber,
+  printsWording,
   specialtyBasisAmount,
   specialtyExistingTotal,
   specialtyLowestInsurer,
@@ -21,6 +22,8 @@ import {
   type SpecialtyQuestionnaireForm,
 } from '../../shared/index.ts';
 import {
+  CHANGED_NOTE,
+  differs,
   money,
   type DocumentModel,
   type SheetCell,
@@ -31,8 +34,8 @@ import { specialtyFieldsOf, specialtyTemplate } from './specialty-templates.ts';
 
 // The Engineering, Marine and Miscellaneous documents in the client's formats: the Data Sheet
 // (the schedule with the sums insured and the proposal form where the product has one), the RFQ
-// (blank for the insurers to answer: premium, excesses, and the warranties where the format leaves
-// them to the quote), the QCR comparing the insurers line by line with the payee and the
+// (blank for the insurers to answer: premium, excesses, and the clauses, warranties, exclusions
+// and conditions switched on for the case), the QCR comparing the insurers line by line with the payee and the
 // recommendation, and the placement slip with the quote accepted. Each is drawn by the shared
 // sheet engine, so Excel and PDF say the same thing and carry the letterhead.
 
@@ -56,7 +59,8 @@ function policyNoLine(record: SpecialtyCase): string {
   const number = continuesPolicy(record.type)
     ? (record.existing?.policyNumber ?? SPECIALTY_TYPE_LABELS[record.type])
     : 'New Proposal';
-  return `Ref Policy No: ${number} · Ref: ${record.reference}`;
+  const version = record.dataSheetVersion > 1 ? ` · Version ${record.dataSheetVersion}` : '';
+  return `Ref Policy No: ${number} · Ref: ${record.reference}${version}`;
 }
 
 const policyTypeOf = (record: SpecialtyCase) =>
@@ -186,6 +190,9 @@ function lineRows(
 ): SheetRow[] {
   if (rows.length === 0) return [];
   const withExisting = continuing(record);
+  // A policy whose terms were never entered has nothing to compare with.
+  const compared = withExisting && rows.some((row) => row.existing);
+  const changed = (row: SpecialtyLineItem) => compared && differs(row.existing, row.proposed);
   return [
     {
       cells: pad(
@@ -194,9 +201,11 @@ function lineRows(
       ),
       style: 'header',
     },
+    ...(rows.some(changed) ? [CHANGED_NOTE] : []),
     ...grouped(rows).flatMap(({ group, rows: lines }) => [
       ...(group && group !== heading ? [{ cells: [group], style: 'section' as const }] : []),
       ...lines.map((row) => ({
+        ...(changed(row) ? { changed: [2] } : {}),
         cells: pad(
           [
             row.label,
@@ -214,27 +223,52 @@ function lineRows(
 const conditionText = (row: SpecialtyCondition) =>
   row.detail ? `${row.label}: ${row.detail}` : row.label;
 
-/** Warranties, exclusions and clauses, each with the rest of its row (a tick per insurer). */
+/**
+ * Warranties, exclusions and clauses: whether each is on the existing policy (continuing cases)
+ * and proposed for the new one, then the rest of its row (a tick per insurer).
+ */
 function conditionRows(
   record: SpecialtyCase,
+  conditions: readonly SpecialtyCondition[],
   span: number,
   columns: string[],
   rest: (row: SpecialtyCondition) => SheetCell[],
 ): SheetRow[] {
-  if (record.conditions.length === 0) return [];
+  if (conditions.length === 0) return [];
+  const withExisting = continuing(record);
+  const tick = (on: boolean) => (on ? '✓' : '✗');
   return [
     {
-      cells: pad(['Warranties, exclusions, clauses & conditions', ...columns], span),
+      cells: pad(
+        [
+          'Warranties, exclusions, clauses & conditions',
+          ...(withExisting ? ['Existing Policy'] : []),
+          'Proposed',
+          ...columns,
+        ],
+        span,
+      ),
       style: 'header',
     },
-    ...grouped(record.conditions).flatMap(({ group, rows }) => [
+    ...grouped(conditions).flatMap(({ group, rows }) => [
       ...(group ? [{ cells: [group], style: 'section' as const }] : []),
-      ...rows.map((row) => ({ cells: pad([conditionText(row), ...rest(row)], span) })),
+      ...rows.map((row) => ({
+        cells: pad(
+          [
+            conditionText(row),
+            ...(withExisting ? [tick(row.existing)] : []),
+            tick(row.proposed),
+            ...rest(row),
+          ],
+          span,
+        ),
+        ...(withExisting && row.existing !== row.proposed ? { changed: [2] } : {}),
+      })),
     ]),
   ];
 }
 
-function expiringRows(record: SpecialtyCase): SheetRow[] {
+function expiringRows(record: SpecialtyCase, withPremium = true): SheetRow[] {
   const existing = record.existing;
   if (!continuesPolicy(record.type) || !existing) return [];
   const project = SPECIALTY_FEATURES[record.product].projectExpiry;
@@ -242,7 +276,9 @@ function expiringRows(record: SpecialtyCase): SheetRow[] {
     { cells: ['Expiring policy details'], style: 'section' },
     ...(existing.policyNumber ? [label('Policy No:', existing.policyNumber)] : []),
     label('Sum Insured:', rupees(existing.sumInsured)),
-    label(project ? 'Premium paid:' : 'Premium incl GST:', rupees(existing.premium)),
+    ...(withPremium
+      ? [label(project ? 'Premium paid:' : 'Premium incl GST:', rupees(existing.premium))]
+      : []),
     ...(project ? [label('Policy Period:', existing.policyPeriod ?? '—')] : []),
     label('Insurer:', existing.insurer ?? '—'),
     ...(project
@@ -314,6 +350,7 @@ function premiumRows(
     {
       cells: pad(['Premium details', ...new Array<null>(lead - 1).fill(null), ...headings], span),
       style: 'header',
+      lead,
     },
     ...record.options.flatMap((option) => {
       const columns = quotes.map((quote) =>
@@ -337,6 +374,7 @@ function premiumRows(
             ],
             span,
           ),
+          lead,
           ...(style ? { style } : {}),
         })),
       ];
@@ -443,7 +481,7 @@ function dataSheets(record: SpecialtyCase): SheetModel[] {
         hasDetail ? [item.detail ?? null] : [],
       ),
       ...tableRows(record, Math.max(span, 6)),
-      ...expiringRows(record),
+      ...expiringRows(record, record.print.lastYearPremium),
       ...noteRows(record),
     ],
   };
@@ -481,10 +519,16 @@ function rfqSheet(record: SpecialtyCase): SheetModel {
       ...lineRows('Coverages', record.covers, record, span, response, blank),
       ...premiumRows(record, span, span - 1, [null], response, { showRate: true }),
       ...lineRows('Excess / Deductible', record.excesses, record, span, response, blank),
-      ...(SPECIALTY_FEATURES[record.product].conditionsOnRfq
-        ? conditionRows(record, span, ['Accepted'], blank)
-        : []),
-      ...expiringRows(record),
+      ...conditionRows(
+        record,
+        record.conditions.filter((row) =>
+          printsWording(record.print, row, SPECIALTY_FEATURES[record.product].conditionsOnRfq),
+        ),
+        span,
+        ['Accepted'],
+        blank,
+      ),
+      ...expiringRows(record, record.print.lastYearPremium),
     ],
   };
 }
@@ -543,7 +587,6 @@ function qcrSheet(record: SpecialtyCase): SheetModel {
       ...(quotes.length === 0 ? [label('Insurance Company', 'No quotes recorded yet')] : []),
       ...itemRows(record, span, headings, responses),
       ...tableRows(record, Math.max(span, 6)),
-      ...lineRows('Coverages', record.covers, record, span, headings, responses),
       ...premiumRows(record, span, lead, quotes.length > 0 ? quotes : [null], headings, {
         showRate: !record.hideRate,
       }),
@@ -558,26 +601,21 @@ function qcrSheet(record: SpecialtyCase): SheetModel {
                 ],
                 span,
               ),
+              lead,
             },
           ]
         : []),
-      ...(lowest.length > 0
-        ? [{ cells: ['Lowest total premium'], style: 'section' as const }]
+      ...(record.print.lowestPremium && lowest.length > 0
+        ? [{ cells: ['Lowest total premium'], style: 'section' as const }, ...lowest]
         : []),
-      ...lowest,
       ...(recommended
         ? [{ cells: ['Recommendation:', recommended.insurerName], style: 'highlight' as const }]
         : []),
       ...(record.remarks ? [label('Remarks', record.remarks)] : []),
       ...lineRows('Excess / Deductible', record.excesses, record, span, headings, responses),
-      ...conditionRows(
-        record,
-        span,
-        [...new Array<string>(lead - 1).fill(''), ...headings],
-        (row) => [
-          ...new Array<null>(lead - 1).fill(null),
-          ...quotes.map((quote) => (quote.accepted.includes(row.id) ? '✓' : '✗')),
-        ],
+      ...lineRows('Coverages', record.covers, record, span, headings, responses),
+      ...conditionRows(record, record.conditions, span, headings, (row) =>
+        quotes.map((quote) => (quote.accepted.includes(row.id) ? '✓' : '✗')),
       ),
       ...extras,
       ...expiringRows(record),
@@ -703,7 +741,7 @@ export function specialtyDocument(
   const prefix = SPECIALTY_REFERENCE_PREFIXES[record.product];
   return {
     title: `${SPECIALTY_PRODUCT_LABELS[record.product]} ${TITLES[kind]} ${record.reference} — ${record.client.name}`,
-    fileBase: `${prefix}-${TITLES[kind].replace(/\s+/g, '-')}-${record.reference}`,
+    fileBase: `${prefix}-${TITLES[kind].replace(/\s+/g, '-')}-${record.reference}${kind === 'data-sheet' && record.dataSheetVersion > 1 ? `-v${record.dataSheetVersion}` : ''}`,
     sheets,
   };
 }

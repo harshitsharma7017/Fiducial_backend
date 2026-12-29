@@ -11,6 +11,8 @@ import {
   wcMissing,
   wcStage,
   wcTotals,
+  printOptionsOf,
+  type DataSheetVersionsResponse,
   type CreateWcCaseRequest,
   type WcExpiringPolicy,
   type WcCase,
@@ -28,6 +30,11 @@ import { writeAudit } from '../audit/audit.service.ts';
 import { taxRatePercentOn } from '../catalog/catalog.service.ts';
 import { ClientModel, type ClientDoc } from '../clients/client.model.ts';
 import type { Actor } from '../clients/clients.service.ts';
+import {
+  caseAtVersion,
+  dataSheetVersions,
+  reviseDataSheet,
+} from '../data-sheet-versions/data-sheet-versions.ts';
 import { InsurerModel } from '../insurers/insurer.model.ts';
 import { CounterModel } from '../proposals/proposal.model.ts';
 import { UserModel } from '../users/user.model.ts';
@@ -61,9 +68,8 @@ export function addressOf(client: Pick<ClientDoc, 'address'>): string {
     .join(', ');
 }
 
-/** The RFQ has gone to an insurer, as on the other lines: the Data Sheet is then locked. */
-const isLocked = (doc: Pick<WcCaseDoc, 'rfqInsurers'>) =>
-  (doc.rfqInsurers ?? []).some((item) => item.sentOn !== null);
+/** The policy number is recorded: the Data Sheet is then locked, as on Property. */
+const isPlaced = (doc: Pick<WcCaseDoc, 'placement'>) => Boolean(doc.placement?.policyNumber);
 
 async function loadCase(id: string): Promise<WcCaseDoc> {
   const doc = await WcCaseModel.findById(id).lean();
@@ -121,7 +127,9 @@ export async function toWcCase(doc: WcCaseDoc): Promise<WcCase> {
       recommended: doc.recommendedInsurerId !== null,
       placement,
     }),
-    locked: isLocked(doc),
+    locked: isPlaced(doc),
+    dataSheetVersion: doc.dataSheetVersion ?? 1,
+    print: printOptionsOf(doc.print),
     rfqInsurers: (doc.rfqInsurers ?? []).map((item) => ({
       insurerId: item.insurerId.toHexString(),
       insurerName: nameOf(item.insurerId),
@@ -168,8 +176,15 @@ export async function toWcCase(doc: WcCaseDoc): Promise<WcCase> {
   };
 }
 
-export async function getWcCase(id: string): Promise<WcCase> {
-  return toWcCase(await loadCase(id));
+/** The case; with a version, as its Data Sheet stood at that version. */
+export async function getWcCase(id: string, version?: number): Promise<WcCase> {
+  return toWcCase(await caseAtVersion('WC', await loadCase(id), version));
+}
+
+/** The versions of the case's Data Sheet. */
+export async function wcDataSheetVersions(id: string): Promise<DataSheetVersionsResponse> {
+  const doc = await loadCase(id);
+  return dataSheetVersions('WC', doc._id, doc.dataSheetVersion ?? 1);
 }
 
 export async function listWcCases(): Promise<{ items: WcCaseSummary[] }> {
@@ -299,31 +314,38 @@ export async function saveWcDataSheet(
   actor: Actor,
 ): Promise<WcCase> {
   const before = await loadCase(id);
-  if (isLocked(before)) {
+  if (isPlaced(before)) {
     throw conflict(
       ERROR_CODES.CONFLICT,
-      'The RFQ has been sent to insurers, so the Data Sheet is locked. Clear the sent dates on the RFQ tab to change it.',
+      'The policy is placed, so the Data Sheet can no longer be changed.',
     );
   }
   const kept = new Set(input.coverageOptions.map((option) => option.id));
+  const sheet = {
+    ...input,
+    expiringPolicy: continuesPolicy(before.type) ? input.expiringPolicy : null,
+  };
+  const actorId = new Types.ObjectId(actor.id);
+  const revision = reviseDataSheet('WC', before, await toWcCase(before), sheet, actorId);
   await withTransaction(async (session) => {
-    await WcCaseModel.updateOne(
-      { _id: before._id },
+    const saved = await WcCaseModel.updateOne(
+      { _id: before._id, ...revision.guard },
       {
         $set: {
-          ...input,
-          expiringPolicy: continuesPolicy(before.type) ? input.expiringPolicy : null,
+          ...sheet,
           quotes: before.quotes.map((quote) => ({
             ...quote,
             premiums: quote.premiums.filter((premium) => kept.has(premium.optionId)),
           })),
           // The coverage option accepted was removed: the placement is chosen again.
           ...(before.placement && !kept.has(before.placement.optionId) ? { placement: null } : {}),
-          updatedBy: new Types.ObjectId(actor.id),
+          ...revision.set,
+          updatedBy: actorId,
         },
       },
       { session },
     );
+    await revision.keep(saved.matchedCount, session);
     await writeAudit(
       {
         userId: actor.id,

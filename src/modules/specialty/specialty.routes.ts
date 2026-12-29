@@ -1,4 +1,5 @@
 import {
+  DataSheetVersionsResponseSchema,
   CreateSpecialtyCaseRequestSchema,
   ERROR_CODES,
   SpecialtyCaseIdParamsSchema,
@@ -31,6 +32,7 @@ import {
   auditSpecialtyDownload,
   createSpecialtyCase,
   getSpecialtyCase,
+  specialtyDataSheetVersions,
   getSpecialtyTemplate,
   listSpecialtyCases,
   listSpecialtyOwners,
@@ -144,12 +146,22 @@ export function createSpecialtyRouter(options: {
   );
 
   router.get(
+    '/cases/:id/data-sheet/versions',
+    route({ params: SpecialtyCaseIdParamsSchema }, async ({ params }, _req, res) => {
+      res.json(await specialtyDataSheetVersions(params.id));
+    }),
+  );
+
+  router.get(
     '/cases/:id/documents/:kind',
     requirePermission('specialty.export'),
     route(
       { params: SpecialtyDocumentParamsSchema, query: SpecialtyDocumentQuerySchema },
       async ({ params, query }, req, res) => {
-        const record = await getSpecialtyCase(params.id);
+        const record = await getSpecialtyCase(
+          params.id,
+          params.kind === 'data-sheet' ? query.version : undefined,
+        );
         if (params.kind === 'placement-slip' && !record.placement) {
           throw conflict(
             ERROR_CODES.CONFLICT,
@@ -248,7 +260,7 @@ documentRoute({
   tags: TAGS,
   summary: 'Save the Data Sheet',
   description:
-    'Needs specialty.edit. Dates, schedule fields, sums insured and their tables, every list (with lines added on the go), premium options and the proposal form’s answers. Locked once the RFQ is sent (409). Removing an option or line removes what insurers quoted for it; a Marine rate is re-priced on the new total sum insured. Audited.',
+    'Needs specialty.edit. Dates, schedule fields, sums insured and their tables, every list (with lines added on the go), premium options and the proposal form’s answers. Once the RFQ has gone to an insurer, a change makes it the next version (dataSheetVersion), keeps the one it replaces and clears the sent dates. 409 once the policy is placed. Removing an option or line removes what insurers quoted for it; a Marine rate is re-priced on the new total sum insured. Audited.',
   request: { params: SpecialtyCaseIdParamsSchema, body: json(SpecialtyDataSheetInputSchema) },
   responses: { 200: caseResponse, ...errorResponses(400, 401, 403, 404, 409) },
 });
@@ -292,7 +304,21 @@ documentRoute({
   tags: TAGS,
   summary: 'Download the Data Sheet, RFQ, QCR or placement slip',
   description:
-    'Needs specialty.export. format=pdf (default) or xlsx. The placement slip needs the placement chosen (409). Audited.',
+    'Needs specialty.export. format=pdf (default) or xlsx; version: an earlier version of the Data Sheet. The placement slip needs the placement chosen (409). Audited.',
   request: { params: SpecialtyDocumentParamsSchema, query: SpecialtyDocumentQuerySchema },
   responses: { 200: { description: 'The document' }, ...errorResponses(401, 403, 404, 409) },
+});
+
+documentRoute({
+  method: 'get',
+  path: '/api/v1/specialty/cases/{id}/data-sheet/versions',
+  tags: TAGS,
+  summary: 'The versions of the Data Sheet',
+  description:
+    'Needs specialty.view. The current version, and each earlier one with when and by whom it was replaced. A Data Sheet gets its next version when it changes after the RFQ has gone to an insurer.',
+  request: { params: SpecialtyCaseIdParamsSchema },
+  responses: {
+    200: { description: 'The versions', ...json(DataSheetVersionsResponseSchema) },
+    ...errorResponses(401, 403, 404),
+  },
 });

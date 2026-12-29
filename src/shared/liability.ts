@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AddonList } from './addon-lists.ts';
 import { IsoDateTimeSchema, ObjectIdSchema } from './common.ts';
 import { compareDecimal, ebPremium } from './eb-money.ts';
+import { DEFAULT_PRINT_OPTIONS, PrintOptionsSchema } from './print-options.ts';
 
 // The liability lines in the client's formats (new-implementation/*.xlsx, Dec 2026): Public
 // Liability, Product Liability, Commercial General Liability, Directors & Officers, Professional
@@ -269,6 +270,8 @@ export const LiabilityDataSheetInputSchema = z
     existing: LiabilityExistingPolicySchema.nullable(),
     /** The proposal form's answers (the workbook's Data Sheet), by question. */
     answers: LiabilityAnswersSchema,
+    /** What the case prints on its documents. */
+    print: PrintOptionsSchema.default(DEFAULT_PRINT_OPTIONS),
   })
   .superRefine((sheet, context) => {
     if (sheet.policyEnd <= sheet.policyStart) {
@@ -400,6 +403,8 @@ export const LiabilityDocumentParamsSchema = z.strictObject({
 });
 export const LiabilityDocumentQuerySchema = z.strictObject({
   format: z.enum(['xlsx', 'pdf']).default('pdf'),
+  /** An earlier version of the Data Sheet (data-sheet only); the current one when left out. */
+  version: z.coerce.number().int().min(1).optional(),
 });
 
 /**
@@ -508,8 +513,12 @@ export const LiabilityCaseSchema = z.object({
   recommendedInsurerId: ObjectIdSchema.nullable(),
   remarks: z.string().nullable(),
   stage: z.enum(LIABILITY_STAGES),
-  /** The RFQ has gone to an insurer: the Data Sheet stays as it was quoted on. */
+  /** The policy is placed: the Data Sheet no longer changes. */
   locked: z.boolean(),
+  /** The Data Sheet's version: one more each time it changes after its RFQ has gone out. */
+  dataSheetVersion: z.number().int().min(1),
+  /** What the case prints on its documents. */
+  print: PrintOptionsSchema,
   rfqInsurers: z.array(
     z.object({
       insurerId: ObjectIdSchema,

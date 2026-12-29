@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AddonList } from './addon-lists.ts';
 import { IsoDateTimeSchema, ObjectIdSchema } from './common.ts';
 import { compareDecimal, ebPremium, percentOfSumInsured, sumMoney } from './eb-money.ts';
+import { DEFAULT_PRINT_OPTIONS, PrintOptionsSchema } from './print-options.ts';
 
 // Engineering, Marine and Miscellaneous lines in the client's formats (new-implementation/*.xlsx,
 // Dec 2026): Contractor's / Erection All Risk and Contractor's Plant & Machinery; Marine Open
@@ -341,6 +342,9 @@ export const SpecialtyConditionSchema = z.strictObject({
   group: optionalText(200),
   label: text(3000).min(1, 'Enter the wording or remove it'),
   detail: optionalText(6000),
+  /** On the policy in force, and asked for on the new one: the ticks of the QCR's columns. */
+  existing: z.boolean().default(true),
+  proposed: z.boolean().default(true),
 });
 export type SpecialtyCondition = z.infer<typeof SpecialtyConditionSchema>;
 
@@ -439,6 +443,8 @@ export const SpecialtyDataSheetInputSchema = z
     existing: SpecialtyExistingPolicySchema.nullable(),
     /** The proposal form's answers (CAR / EAR, Event), by question. */
     answers: SpecialtyAnswersSchema,
+    /** What the case prints on its documents. */
+    print: PrintOptionsSchema.default(DEFAULT_PRINT_OPTIONS),
   })
   .superRefine((sheet, context) => {
     if (sheet.policyEnd <= sheet.policyStart) {
@@ -595,6 +601,8 @@ export const SpecialtyDocumentParamsSchema = z.strictObject({
 });
 export const SpecialtyDocumentQuerySchema = z.strictObject({
   format: z.enum(['xlsx', 'pdf']).default('pdf'),
+  /** An earlier version of the Data Sheet (data-sheet only); the current one when left out. */
+  version: z.coerce.number().int().min(1).optional(),
 });
 
 /**
@@ -703,7 +711,12 @@ export const SpecialtyCaseSchema = z.object({
   recommendedInsurerId: ObjectIdSchema.nullable(),
   remarks: z.string().nullable(),
   stage: z.enum(SPECIALTY_STAGES),
+  /** The policy is placed: the Data Sheet no longer changes. */
   locked: z.boolean(),
+  /** The Data Sheet's version: one more each time it changes after its RFQ has gone out. */
+  dataSheetVersion: z.number().int().min(1),
+  /** What the case prints on its documents. */
+  print: PrintOptionsSchema,
   rfqInsurers: z.array(
     z.object({
       insurerId: ObjectIdSchema,
