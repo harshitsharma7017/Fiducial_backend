@@ -33,15 +33,17 @@ import { ebCensusIssues, membersForEbDocuments, summaryOf } from './eb-members.s
 import { GMC_SCOPE, productOf, type CaseScope } from './products/profile.ts';
 import {
   advanceStage,
+  assertEditable,
   assertWritable,
   auditCase,
   insurerNames,
-  isLocked,
+  isIssued,
   loadCase,
   loadSummary,
   missingCensus,
   missingRequirements,
   nameOf,
+  sheetVersionOf,
   toCaseRecord,
   userNames,
   type Actor,
@@ -74,8 +76,11 @@ import {
 /** A send to the same insurer that started this long ago is taken to have died. */
 const CLAIM_STALE_MS = 10 * 60 * 1000;
 
-const fingerprintOf = (doc: Pick<GhiCaseDoc, 'requirementsRevision' | 'censusRevision'>) =>
-  `${doc.requirementsRevision}:${doc.censusRevision}`;
+// A later version of the Data Sheet needs its own RFQ, whatever was changed.
+const fingerprintOf = (
+  doc: Pick<GhiCaseDoc, 'requirementsRevision' | 'censusRevision' | 'dataSheetVersion'>,
+) =>
+  `${doc.requirementsRevision}:${doc.censusRevision}${sheetVersionOf(doc) > 1 ? `:v${sheetVersionOf(doc)}` : ''}`;
 
 /** The letterhead of the client's uploaded RFQ format, when there is one. */
 export async function caseLetterhead(): Promise<Letterhead> {
@@ -262,10 +267,11 @@ export async function generateRfq(
 ): Promise<GhiRfqState> {
   const doc = await loadCase(id, undefined, scope);
   assertWritable(doc);
-  if (isLocked(doc)) {
+  assertEditable(doc);
+  if (isIssued(doc)) {
     throw conflict(
       ERROR_CODES.GHI_LOCKED,
-      'The RFQ has gone to insurers; it cannot be generated again.',
+      'The RFQ has gone to insurers. Change the Data Sheet or census to make its next version.',
     );
   }
   const blockers = await rfqBlockers(doc);

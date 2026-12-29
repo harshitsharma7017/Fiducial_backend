@@ -60,6 +60,7 @@ import {
   GhiMemberModel,
   type GhiCensusImportDoc,
 } from './ghi-census.model.ts';
+import { openForRevision } from './eb-revision.service.ts';
 import {
   assertEditable,
   assertWritable,
@@ -236,19 +237,9 @@ function fingerprintOf(
   return createHash('sha256').update(JSON.stringify(content)).digest('hex');
 }
 
-const lockedMessage =
-  'The RFQ has gone to an insurer, so the census can no longer change. Changes after this are endorsements, which are not handled in the app yet.';
-
 function assertCensusWritable(doc: GhiCaseDoc): void {
   assertWritable(doc);
-  try {
-    assertEditable(doc);
-  } catch {
-    throw conflict(
-      ERROR_CODES.GHI_LOCKED,
-      doc.stage === 'CLOSED' ? 'This case is closed.' : lockedMessage,
-    );
-  }
+  assertEditable(doc);
 }
 
 /** The mode a preview or import is checked under: GMC without a mode is the legacy check (D8). */
@@ -742,12 +733,12 @@ export async function commitEbImport(
       throw conflict(ERROR_CODES.CONFLICT, 'This file has already been imported.');
     const changed = written.size > 0;
     if (changed) {
+      await openForRevision(doc._id, scope, actorId, session);
       const bumped = await GhiCaseModel.updateOne(
         {
           _id: doc._id,
           stage: { $ne: 'CLOSED' },
           placement: { $in: [null] },
-          insurers: { $not: { $elemMatch: { sentAt: { $ne: null } } } },
         },
         {
           $inc: { censusRevision: 1 },

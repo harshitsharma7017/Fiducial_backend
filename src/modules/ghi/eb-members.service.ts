@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   AUDIT_ACTIONS,
   ERROR_CODES,
@@ -37,10 +38,12 @@ import {
 } from './eb-census-context.ts';
 import { GhiCaseModel, type GhiCaseDoc } from './ghi-case.model.ts';
 import { GhiMemberModel, type GhiMemberDoc } from './ghi-census.model.ts';
+import { openForRevision } from './eb-revision.service.ts';
 import {
   assertEditable,
   assertWritable,
   auditCase,
+  isIssued,
   loadCase,
   referenceDateOf,
   summaryBandsOf,
@@ -57,19 +60,9 @@ const RELATIONSHIP_RANK = {
   $indexOfArray: [GHI_RELATIONSHIPS as unknown as string[], '$relationship'],
 };
 
-const lockedMessage =
-  'The RFQ has gone to an insurer, so the census can no longer change. Changes after this are endorsements, which are not handled in the app yet.';
-
 function assertCensusWritable(doc: GhiCaseDoc): void {
   assertWritable(doc);
-  try {
-    assertEditable(doc);
-  } catch {
-    throw conflict(
-      ERROR_CODES.GHI_LOCKED,
-      doc.stage === 'CLOSED' ? 'This case is closed.' : lockedMessage,
-    );
-  }
+  assertEditable(doc);
 }
 
 /** Every member of a case, families together: employee first, then spouse, children, parents. */
@@ -229,12 +222,12 @@ async function bumpCensus(
   scope: CaseScope,
   session: mongo.ClientSession,
 ): Promise<void> {
+  await openForRevision(doc._id, scope, actorId, session);
   const result = await GhiCaseModel.updateOne(
     {
       _id: doc._id,
       stage: { $ne: 'CLOSED' },
       placement: { $in: [null] },
-      insurers: { $not: { $elemMatch: { sentAt: { $ne: null } } } },
     },
     {
       $inc: { censusRevision: 1 },
@@ -458,6 +451,10 @@ export async function updateEbMember(
       { returnDocument: 'after', session },
     ).lean();
     if (!updated) throw notFound('Census member not found');
+    // Saved unchanged on a sent case: what the insurers were asked is the same, so no new version.
+    if (isIssued(doc) && isDeepStrictEqual(toEbCensusMember(current), toEbCensusMember(updated))) {
+      return updated;
+    }
     await bumpCensus(
       doc,
       actorId,

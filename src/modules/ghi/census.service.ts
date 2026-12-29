@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   AUDIT_ACTIONS,
   ERROR_CODES,
@@ -52,11 +53,13 @@ import {
   ebCensusIssues,
   updateEbMember,
 } from './eb-members.service.ts';
+import { openForRevision } from './eb-revision.service.ts';
 import { GMC_SCOPE } from './products/profile.ts';
 import {
   assertEditable,
   auditCase,
   censusSettingsOf,
+  isIssued,
   loadCase,
   loadSummary,
   nameOf,
@@ -135,12 +138,11 @@ async function bumpCensus(
   message: string,
   session: mongo.ClientSession,
 ): Promise<void> {
-  // Guarded so a census change cannot slip in after the RFQ went out.
+  await openForRevision(doc._id, GMC_SCOPE, actorId, session);
   const result = await GhiCaseModel.updateOne(
     {
       _id: doc._id,
       stage: { $ne: 'CLOSED' },
-      insurers: { $not: { $elemMatch: { sentAt: { $ne: null } } } },
     },
     {
       $inc: { censusRevision: 1 },
@@ -446,6 +448,10 @@ export async function updateMember(
       { returnDocument: 'after', session },
     ).lean();
     if (!updated) throw notFound('Census member not found');
+    // Saved unchanged on a sent case: what the insurers were asked is the same, so no new version.
+    if (isIssued(doc) && isDeepStrictEqual(toCensusMember(current), toCensusMember(updated))) {
+      return updated;
+    }
     await bumpCensus(doc, actorId, `Census: ${next.name} (${next.employeeId}) edited`, session);
     await auditCase(
       actor,

@@ -139,6 +139,8 @@ export const EbQcrSchema = z.object({
   version: z.number().int(),
   status: z.enum(GHI_QCR_STATUSES),
   latest: z.boolean(),
+  /** The Data Sheet version it compares the quotes with. */
+  dataSheetVersion: z.number().int().min(1),
   /** The content changed after it was submitted or approved: void, kept as history (8.4). */
   outOfDate: z.boolean(),
   /** The content as shown: sent back with an approval or decision (8.3, 8.5). */

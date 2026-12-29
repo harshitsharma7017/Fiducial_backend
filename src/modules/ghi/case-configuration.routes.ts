@@ -1,5 +1,7 @@
 import {
   CaseRfqVersionParamsSchema,
+  DataSheetVersionsResponseSchema,
+  EbDataSheetQuerySchema,
   EbCaseRecordSchema,
   GhiCaseRecordSchema,
   GhiCaseParamsSchema,
@@ -15,6 +17,7 @@ import { requirePermission } from '../../middleware/require-permission.ts';
 import { route } from '../../middleware/validate.ts';
 import { selectCaseAgeBands } from '../age-bands/age-bands.service.ts';
 import { documentEbRoute } from './eb-openapi.ts';
+import { ebDataSheetFile, ebDataSheetVersions } from './eb-revision.service.ts';
 import { caseLetterhead } from './ghi-rfq.service.ts';
 import { actorOf, sendFile } from './ghi.routes.ts';
 import type { CaseScope } from './products/profile.ts';
@@ -24,7 +27,7 @@ import {
   selectionSummaryFile,
 } from './selection-summary.service.ts';
 
-// A case's age bands (N4) and its RFQ Selection Summary Sheet (N7), the same for GMC
+// A case's Data Sheet versions, its age bands (N4) and its RFQ Selection Summary Sheet (N7), the same for GMC
 // (/api/v1/ghi) and for GPA and GTLI (/api/v1/eb/{gpa,gtli}). Choosing the bands needs
 // <product>.edit, reading the summary <product>.view, downloading it <product>.export. Every
 // call loads the case through its product scope, so an id of another product answers 404.
@@ -45,6 +48,23 @@ export function createCaseConfigurationRouter(options: {
     route({ params: P, body: SelectAgeBandsRequestSchema }, async ({ params, body }, req, res) => {
       await selectCaseAgeBands(scope, params.id, body.setId, actorOf(req));
       res.json(await options.record(params.id));
+    }),
+  );
+  router.get(
+    '/cases/:id/data-sheet/versions',
+    requirePermission(casePermission(scope.product, 'view')),
+    route({ params: P }, async ({ params }, _req, res) => {
+      res.json(await ebDataSheetVersions(scope, params.id));
+    }),
+  );
+  router.get(
+    '/cases/:id/documents/data-sheet',
+    requirePermission(casePermission(scope.product, 'export')),
+    route({ params: P, query: EbDataSheetQuerySchema }, async ({ params, query }, req, res) => {
+      sendFile(
+        res,
+        await ebDataSheetFile(scope, params.id, query.format, actorOf(req), query.version),
+      );
     }),
   );
   router.get(
@@ -94,6 +114,22 @@ export function documentCaseConfigurationRoutes(base: string, caseRecord: z.ZodT
       permission: '<product>.edit',
       body: SelectAgeBandsRequestSchema,
       response: caseRecord,
+    },
+    {
+      method: 'get',
+      path: `${base}/data-sheet/versions`,
+      summary:
+        'The versions of the Data Sheet: the next one starts when the Data Sheet, plan, age bands or census changes after the RFQ has gone out',
+      permission: '<product>.view',
+      response: DataSheetVersionsResponseSchema,
+    },
+    {
+      method: 'get',
+      path: `${base}/documents/data-sheet`,
+      summary: 'The Data Sheet as PDF (default) or Excel; version: an earlier one. Audited',
+      permission: '<product>.export',
+      query: EbDataSheetQuerySchema,
+      file: true,
     },
     {
       method: 'get',

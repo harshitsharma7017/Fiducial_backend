@@ -681,8 +681,12 @@ export const GhiCaseRecordSchema = z.object({
   missing: z.array(z.string()),
   /** The date ages are worked out on (the Data Sheet's, else the policy start, else creation). */
   ageReferenceDate: z.iso.date(),
-  /** The Data Sheet and census can no longer change: the RFQ has gone to an insurer. */
+  /** The Data Sheet and census can no longer change: the final terms are agreed. */
   locked: z.boolean(),
+  /** The RFQ, at this version of the Data Sheet, has gone to an insurer. */
+  issued: z.boolean(),
+  /** Goes up when the Data Sheet or census changes after its RFQ has gone out. */
+  dataSheetVersion: z.number().int().min(1),
   /** Go up by one at each change, so an approved RFQ knows when it is out of date. */
   requirementsRevision: z.number().int(),
   censusRevision: z.number().int(),

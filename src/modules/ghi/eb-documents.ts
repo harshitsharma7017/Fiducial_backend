@@ -334,6 +334,36 @@ function productTitle(record: EbCaseRecord): string {
   return EB_PRODUCT_NAMES[record.product].toUpperCase();
 }
 
+/** The Data Sheet on its own: what is asked for, the census summary and the previous claims. */
+export function ebDataSheetDocument(
+  record: EbCaseRecord,
+  summary: GhiCensusSummary,
+): DocumentModel {
+  const version = record.dataSheetVersion;
+  return {
+    title: `${record.product} Data Sheet ${record.reference} v${version} — ${record.client.name}`,
+    fileBase: `${record.product}-Data-Sheet-${record.reference}-v${version}`,
+    sheets: [
+      {
+        name: `${record.product} Data Sheet`,
+        widths: [34, 70],
+        rows: [
+          referenceRow(record.reference),
+          { cells: [`DATA SHEET — ${productTitle(record)}`, null], style: 'title' },
+          label('Data Sheet version', `v${version}`),
+          label('Quotes needed by', formatDate(record.dueDate)),
+          ...insuredRows(record),
+          ...(record.product === 'GPA' ? gpaRows(record) : gtliRows(record)),
+          ...planRows(record.plan),
+          ...contactRows(record),
+        ],
+      },
+      summarySheet(summary, record.reference),
+      claimsSheet(record),
+    ],
+  };
+}
+
 export function ebRfqDocument(
   record: EbCaseRecord,
   summary: GhiCensusSummary,

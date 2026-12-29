@@ -75,7 +75,7 @@ function chosenOption(quote: GhiQuote, option: number): GhiQuoteOptionPremium {
 
 export async function finalQcrState(id: string): Promise<GhiFinalQcrState> {
   const doc = await loadCase(id);
-  const accepted = await acceptedQcr(doc._id);
+  const accepted = await acceptedQcr(doc);
   const finals = accepted
     ? await GhiQuoteModel.find({
         caseId: doc._id,
@@ -120,7 +120,7 @@ export async function recordFinalQcr(
       ERROR_CODES.CONFLICT,
       'The policy is recorded; the final terms can no longer change.',
     );
-  const accepted = await acceptedQcr(doc._id);
+  const accepted = await acceptedQcr(doc);
   if (!accepted) {
     throw conflict(
       ERROR_CODES.QCR_NOT_APPROVED,
@@ -217,7 +217,13 @@ export async function recordFinalQcr(
     );
     if (!quote) throw new Error('Final terms were not saved');
     const result = await GhiCaseModel.updateOne(
-      { _id: doc._id, stage: { $ne: 'CLOSED' }, policy: null },
+      {
+        _id: doc._id,
+        stage: { $ne: 'CLOSED' },
+        policy: null,
+        // Not revised meanwhile: the terms are the QCR's.
+        dataSheetVersion: doc.dataSheetVersion ?? null,
+      },
       {
         $set: {
           finalQcr: {
@@ -241,7 +247,10 @@ export async function recordFinalQcr(
       { session },
     );
     if (result.modifiedCount === 0)
-      throw conflict(ERROR_CODES.GHI_LOCKED, 'This case is closed or placed.');
+      throw conflict(
+        ERROR_CODES.GHI_LOCKED,
+        'This case was closed, placed or revised meanwhile. Reload it.',
+      );
     await advanceStage(doc._id, 'PAYMENT', actorId, session);
     // A premium corrected after payment: the case is at Placement Slip only while the premium
     // received still covers the new total; otherwise it goes back to Payment.

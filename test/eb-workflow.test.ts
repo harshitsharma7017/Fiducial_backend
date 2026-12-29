@@ -34,7 +34,7 @@ import {
 import { FakeTransport } from './helpers/mail.ts';
 
 // A GPA case end to end (Requirements 3 to 11): plan, Data Sheet, census from the provisional
-// template, RFQ approved and sent (which locks the case), quotes, QCR approved by fingerprint,
+// template, RFQ approved and sent, quotes, QCR approved by fingerprint,
 // the client's decision with the agreed premium, payment, and the placement slip that places
 // the case with its snapshot. Then a GTLI case through its Data Sheet and census.
 
@@ -167,7 +167,7 @@ describe('GPA case from creation to placement', () => {
     });
   });
 
-  it('generates, approves and sends the RFQ, which locks the case', async () => {
+  it('generates, approves and sends the RFQ', async () => {
     await request(app)
       .put(c('/insurers'))
       .set(bearer(world.manager))
@@ -209,37 +209,19 @@ describe('GPA case from creation to placement', () => {
       })
       .expect(200);
     expect(emailed.body.results[0]).toMatchObject({ outcome: 'SENT' });
-    expect(emailed.body.case.locked).toBe(true);
+    expect(emailed.body.case).toMatchObject({ issued: true, locked: false, dataSheetVersion: 1 });
     await request(app)
       .post(c('/rfq/sent'))
       .set(bearer(world.exec))
       .send({ insurerIds: [world.insurers[1], world.insurers[2]], dueDate: '2026-11-20' })
       .expect(200);
-    const locked = await request(app)
+    // Saved unchanged, the RFQ stays as sent.
+    const saved = await request(app)
       .put(c('/requirements'))
       .set(bearer(world.manager))
-      .send(gpaSheet())
-      .expect(409);
-    expect(locked.body.code).toBe('GHI_LOCKED');
-    const plan = (await FamilyPlanModel.findOne({ product: 'GPA', code: 'SELF' }).lean())!;
-    await request(app)
-      .put(c('/plan'))
-      .set(bearer(world.manager))
-      .send({ planId: plan._id.toHexString() })
-      .expect(409);
-    await request(app)
-      .post(c('/members'))
-      .set(bearer(world.manager))
-      .send({
-        employeeId: 'E9',
-        name: 'Late Joiner',
-        gender: 'MALE',
-        dateOfBirth: '1990-01-01',
-        relationship: 'SELF',
-        dateOfJoining: '',
-        sumInsured: '500000',
-      })
-      .expect(409);
+      .send(gpaSheet({ dependantBasis: { kind: 'EMPLOYEE_SUM_INSURED' } }))
+      .expect(200);
+    expect(saved.body).toMatchObject({ issued: true, dataSheetVersion: 1, stage: 'RFQ' });
   });
 
   it('records quotes with GST from the API, deviations, versions and a decline', async () => {

@@ -649,6 +649,31 @@ export function lifeRatesQcrSheet(qcr: GhiQcr): SheetModel | null {
   };
 }
 
+/** The Data Sheet on its own: the census summary, what is asked for and the previous claims. */
+export function dataSheetDocument(record: GhiCaseRecord, summary: GhiCensusSummary): DocumentModel {
+  const version = record.dataSheetVersion;
+  return {
+    title: `GHI Data Sheet ${record.reference} v${version} — ${record.client.name}`,
+    fileBase: `GHI-Data-Sheet-${record.reference}-v${version}`,
+    sheets: [
+      {
+        name: 'GHI Data Sheet',
+        widths: [34, 70],
+        rows: [
+          referenceRow(record.reference),
+          { cells: ['DATA SHEET — GROUP HEALTH INSURANCE', null], style: 'title' },
+          label('Data Sheet version', `v${version}`),
+          label('Quotes needed by', formatDate(record.dueDate)),
+          ...insuredRows(record),
+          ...requirementRows(record),
+        ],
+      },
+      summarySheet(summary, record.reference),
+      claimsSheet(record),
+    ],
+  };
+}
+
 export function rfqDocument(
   record: GhiCaseRecord,
   summary: GhiCensusSummary,

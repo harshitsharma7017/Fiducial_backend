@@ -6,11 +6,13 @@ import {
   benefitAsked,
   type AuditAction,
   type GhiCaseRecord,
+  type GhiQcrStatus,
   type GhiCensusSummary,
   type GhiRequirements,
   type GhiRequirementsInput,
   type GhiStage,
 } from '../../shared/index.ts';
+import { isDeepStrictEqual } from 'node:util';
 import { Types, type mongo } from 'mongoose';
 import { Decimal } from '../../lib/decimal.ts';
 import { conflict, notFound, type AppError } from '../../lib/errors.ts';
@@ -53,9 +55,52 @@ export async function loadCase(
   return doc;
 }
 
-/** True once the RFQ has gone to an insurer: the Data Sheet and census then stay as sent. */
-export function isLocked(doc: Pick<GhiCaseDoc, 'insurers'>): boolean {
+/** True once the RFQ, at this version of the Data Sheet, has gone to an insurer. */
+export function isIssued(doc: Pick<GhiCaseDoc, 'insurers'>): boolean {
   return doc.insurers.some((insurer) => insurer.sentAt !== null);
+}
+
+/** The version of the case's Data Sheet, or the one a QCR was made on. */
+export const sheetVersionOf = (item: { dataSheetVersion?: number | null }): number =>
+  item.dataSheetVersion ?? 1;
+
+/**
+ * The Data Sheet version a QCR compares its quotes with: a draft or rejected one follows the
+ * case's, one submitted or approved keeps the version it was submitted on.
+ */
+export const qcrSheetVersion = (
+  doc: { dataSheetVersion?: number },
+  qcr: { status: GhiQcrStatus; dataSheetVersion?: number },
+  latest: boolean,
+): number =>
+  latest && (qcr.status === 'DRAFT' || qcr.status === 'REJECTED')
+    ? sheetVersionOf(doc)
+    : sheetVersionOf(qcr);
+
+/** Submitted or approved on an earlier version of the Data Sheet: void, a new QCR is needed. */
+export const isSheetRevised = (
+  doc: { dataSheetVersion?: number },
+  qcr: { status: GhiQcrStatus; dataSheetVersion?: number },
+): boolean =>
+  (qcr.status === 'SUBMITTED' || qcr.status === 'APPROVED') &&
+  sheetVersionOf(qcr) !== sheetVersionOf(doc);
+
+/** A QCR goes for approval only once the revised Data Sheet has its RFQ again. */
+export function assertRfqMade(doc: Pick<GhiCaseDoc, 'stage'>): void {
+  if (stageIndex(doc.stage) < stageIndex('RFQ')) {
+    throw conflict(
+      ERROR_CODES.CONFLICT,
+      'The Data Sheet was revised. Generate its RFQ first, then prepare the QCR.',
+    );
+  }
+}
+
+/** The final terms are agreed (GMC) or accepted by the client (GPA, GTLI): nothing asked changes. */
+export function isSettled(doc: Pick<GhiCaseDoc, 'stage' | 'policy' | 'placement'>): boolean {
+  if (doc.stage === 'CLOSED') return false;
+  return (
+    stageIndex(doc.stage) >= stageIndex('PAYMENT') || Boolean(doc.policy) || Boolean(doc.placement)
+  );
 }
 
 export function assertOpen(doc: Pick<GhiCaseDoc, 'stage' | 'policy'>): void {
@@ -73,13 +118,16 @@ export function assertWritable(doc: Pick<GhiCaseDoc, 'stage' | 'policy' | 'place
   }
 }
 
-/** The Data Sheet and census can change: the case is open and no insurer has the RFQ yet. */
-export function assertEditable(doc: GhiCaseDoc): void {
+/**
+ * The Data Sheet and census can change: the case is open and its terms are not final. After the
+ * RFQ has gone out the change makes the next version (eb-revision.service.ts).
+ */
+export function assertEditable(doc: Pick<GhiCaseDoc, 'stage' | 'policy' | 'placement'>): void {
   assertOpen(doc);
-  if (isLocked(doc)) {
+  if (isSettled(doc)) {
     throw conflict(
       ERROR_CODES.GHI_LOCKED,
-      'The RFQ has gone to an insurer, so the Data Sheet and census can no longer change. Changes after this are endorsements, which are not handled in the app yet.',
+      'The final terms are agreed, so the Data Sheet and census can no longer change. Changes after this are endorsements, which are not handled in the app yet.',
     );
   }
 }
@@ -213,6 +261,13 @@ export function requirementsOut(requirements: GhiRequirementsInput): GhiRequirem
       };
     }),
   };
+}
+
+/** Two Data Sheets that read the same; fields added since the stored one count as their blanks. */
+export function sameSheet(stored: GhiRequirementsInput, next: GhiRequirementsInput): boolean {
+  const plain = (sheet: GhiRequirementsInput): unknown =>
+    JSON.parse(JSON.stringify(requirementsOut(sheet)));
+  return isDeepStrictEqual(plain(stored), plain(next));
 }
 
 const NEXT_STEP: Record<GhiStage, string | null> = {
@@ -416,7 +471,9 @@ export async function caseRecordWith(doc: GhiCaseDoc, missing: string[]): Promis
     requirements: requirementsOut(doc.requirements),
     missing,
     ageReferenceDate: referenceDateOf(doc),
-    locked: isLocked(doc),
+    locked: isSettled(doc),
+    issued: isIssued(doc),
+    dataSheetVersion: sheetVersionOf(doc),
     requirementsRevision: doc.requirementsRevision,
     censusRevision: doc.censusRevision,
     insurers: doc.insurers.map((item) => {

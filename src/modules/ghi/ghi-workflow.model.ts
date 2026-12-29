@@ -191,6 +191,8 @@ export interface GhiQcrDoc {
   version: number;
   status: GhiQcrStatus;
   quoteIds: Types.ObjectId[];
+  /** The Data Sheet version the quotes are compared with; missing: 1. */
+  dataSheetVersion?: number;
   recommendedInsurerId: Types.ObjectId | null;
   /** GMC: the option recommended with the insurer (alteration 3/11/2026); missing: Option 1. */
   recommendedOption?: number;
@@ -232,6 +234,7 @@ const ghiQcrSchema = new Schema<GhiQcrDoc>(
     version: { type: Number, required: true, min: 1 },
     status: { type: String, enum: GHI_QCR_STATUSES, required: true },
     quoteIds: [{ type: Schema.Types.ObjectId, ref: 'GhiQuote', required: true }],
+    dataSheetVersion: { type: Number, min: 1 },
     recommendedInsurerId: { type: Schema.Types.ObjectId, ref: 'Insurer', default: null },
     recommendedOption: { type: Number, min: 1, max: 4, default: undefined },
     remarks: text,

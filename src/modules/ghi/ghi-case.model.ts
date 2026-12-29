@@ -96,6 +96,8 @@ export interface GhiCaseDoc {
   requirementsSaved: boolean;
   requirementsRevision: number;
   censusRevision: number;
+  /** Missing: 1, the RFQ was never followed by a change (client review, 28 Dec 2026). */
+  dataSheetVersion?: number;
   insurers: GhiCaseInsurerDoc[];
   finalQcr: {
     quoteId: Types.ObjectId;
@@ -197,6 +199,7 @@ const ghiCaseSchema = new Schema<GhiCaseDoc>(
     requirementsSaved: { type: Boolean, required: true, default: false },
     requirementsRevision: { type: Number, required: true, default: 0, min: 0 },
     censusRevision: { type: Number, required: true, default: 0, min: 0 },
+    dataSheetVersion: { type: Number, min: 1 },
     insurers: [
       new Schema(
         {

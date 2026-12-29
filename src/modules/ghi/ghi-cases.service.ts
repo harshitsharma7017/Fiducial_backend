@@ -35,10 +35,14 @@ import { usersWithPermission } from '../roles/roles.service.ts';
 import { UserModel } from '../users/user.model.ts';
 import { initialAssignment, planAudit } from './eb-plan-assignment.service.ts';
 import { gmcFamilyCover } from './products/gmc.ts';
+import { openForRevision } from './eb-revision.service.ts';
 import { GMC_SCOPE, scopeOf, type CaseScope } from './products/profile.ts';
 import {
   advanceStage,
   assertEditable,
+  isIssued,
+  isSettled,
+  sameSheet,
   assertOpen,
   assertWritable,
   auditCase,
@@ -357,12 +361,15 @@ export async function updateCaseOf(
     });
   }
   if (issues.length > 0) throw validationError(issues);
-  // The policy start can be the age reference date: once the RFQ is out it stays as sent.
-  if (doc.policyStart !== input.policyStart && !doc.requirements.ageReferenceDate)
-    assertEditable(doc);
+  // The policy start can be the age reference date: once the terms are agreed it stays.
+  const startChanged = doc.policyStart !== input.policyStart;
+  if (startChanged && !doc.requirements.ageReferenceDate) assertEditable(doc);
+  // The insurers were asked for this period: a change after the RFQ went out is a revision.
+  const revises = (startChanged || doc.policyEnd !== input.policyEnd) && !isSettled(doc);
   if (input.ownerId !== doc.ownerId.toHexString()) await assertOwner(input.ownerId, scope.product);
   const actorId = new Types.ObjectId(actor.id);
   await withTransaction(async (session) => {
+    if (revises) await openForRevision(doc._id, scope, actorId, session);
     const updated = await GhiCaseModel.findOneAndUpdate(
       { _id: doc._id, stage: { $ne: 'CLOSED' } },
       {
@@ -375,9 +382,7 @@ export async function updateCaseOf(
           existingPolicyNumber: input.existingPolicyNumber,
           updatedBy: actorId,
           // The age reference date may follow the policy start: the census is checked again.
-          ...(doc.policyStart !== input.policyStart
-            ? { censusRevision: doc.censusRevision + 1 }
-            : {}),
+          ...(startChanged ? { censusRevision: doc.censusRevision + 1 } : {}),
         },
         $push: { activity: { at: new Date(), actorId, message: 'Case details changed' } },
       },
@@ -472,6 +477,8 @@ export async function saveRequirements(
       },
     ]);
   }
+  // The insurers have this Data Sheet: saving it as it is makes no new version.
+  if (isIssued(doc) && sameSheet(doc.requirements, input)) return getCase(id);
   const actorId = new Types.ObjectId(actor.id);
   const affectsCensus =
     JSON.stringify([
@@ -489,13 +496,13 @@ export async function saveRequirements(
       input.ageReferenceDate,
     ]);
   await withTransaction(async (session) => {
-    // Guarded: no concurrent save (same revision), still open, and no RFQ sent meanwhile.
+    await openForRevision(doc._id, GMC_SCOPE, actorId, session);
+    // Guarded: no concurrent save (same revision), and still open.
     const result = await GhiCaseModel.updateOne(
       {
         _id: doc._id,
         requirementsRevision: doc.requirementsRevision,
         stage: { $ne: 'CLOSED' },
-        insurers: { $not: { $elemMatch: { sentAt: { $ne: null } } } },
       },
       {
         $set: {
@@ -509,7 +516,6 @@ export async function saveRequirements(
       },
       { session },
     );
-    if (result.modifiedCount === 0) assertEditable(await loadCase(id, session));
     if (result.modifiedCount === 0) {
       throw conflict(
         ERROR_CODES.CONFLICT,
