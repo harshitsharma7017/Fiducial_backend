@@ -14,6 +14,7 @@ import { Decimal } from '../../lib/decimal.ts';
 import { NOTE_FILL_ARGB } from '../documents/document-theme.ts';
 import { fillTerrorismNote } from './qcr-notes.ts';
 import { documentNotes, fillContextOf } from '../proposals/rfq-template.ts';
+import { addExpiringPolicy, addLocationSheets } from '../proposals/rfq-extras.ts';
 import {
   addonCovers,
   annexure,
@@ -33,6 +34,12 @@ import {
 // The built-in QCR, used until the client's QCR template is uploaded: the premium comparison per
 // option (existing policy and insurers side by side), the broker's
 // recommendation, remarks and payment, then the schedule, annexure and risk details.
+
+/** Each insurer's deductibles and conditions, from its latest quote. */
+export type InsurerTerms = ReadonlyMap<
+  string,
+  { deductibles: string | null; conditions: string | null }
+>;
 
 /** The sum insured column of each option's block (client, Dec 2026). */
 const SUM_INSURED_LABELS: Record<Qcr['options'][number]['option'], string> = {
@@ -120,6 +127,7 @@ function comparison(
   record: ProposalRecord,
   qcr: Qcr,
   notes: readonly string[],
+  terms: InsurerTerms,
 ) {
   const renewal = continuesPolicy(record.type);
   // Each option compares the insurers on its own sum insured: the existing policy's sum insured
@@ -238,18 +246,50 @@ function comparison(
     else if (any(withoutTerrorism)) totalRows('Premium without terrorism', withoutTerrorism);
     if (hasFire && any(withTerrorism)) totalRows('Premium with terrorism', withTerrorism);
     // B2: the terrorism cover's own extra net premium, per insurer that quoted both Fire figures.
-    if (
-      quotes.some((quote) => quote?.terrorismExtra !== null && quote?.terrorismExtra !== undefined)
-    ) {
+    // Only what it adds: an insurer whose premium with terrorism is lower has no extra to show.
+    const extra = (quote: Quote | undefined) =>
+      quote?.terrorismExtra && Number(quote.terrorismExtra) > 0 ? quote.terrorismExtra : null;
+    if (quotes.some((quote) => extra(quote) !== null)) {
       const terrorismRow = sheet.addRow([
         'Terrorism, extra net premium',
         null,
-        ...quotes.map((quote) => amount(quote?.terrorismExtra ?? null)),
+        ...quotes.map((quote) => amount(extra(quote))),
       ]);
       terrorismRow.font = { italic: true };
       money(terrorismRow, moneyColumns);
     }
     // The coverage differences are not printed (client review); the QCR tab shows them.
+  }
+  // Each insurer's excess (deductibles) and conditions, under its premiums (28 Dec 2026).
+  const termRows = [
+    ['Excess / Deductibles', 'deductibles'],
+    ['Conditions', 'conditions'],
+  ] as const;
+  const stated = termRows.filter(([, key]) =>
+    qcr.insurers.some((insurer) => terms.get(insurer.insurerId)?.[key]),
+  );
+  if (stated.length > 0) {
+    sheet.addRow([]);
+    const heading = header(sheet, [
+      'Excess and conditions',
+      null,
+      ...qcr.insurers.map((insurer) => `${insurer.company}, ${insurer.branch}`),
+    ]);
+    sheet.mergeCells(heading.number, 1, heading.number, 2);
+    for (const [label, key] of stated) {
+      const row = sheet.addRow([
+        label,
+        null,
+        ...qcr.insurers.map((insurer) => terms.get(insurer.insurerId)?.[key] ?? '—'),
+      ]);
+      sheet.mergeCells(row.number, 1, row.number, 2);
+      row.alignment = { wrapText: true, vertical: 'middle', horizontal: 'center' };
+      row.getCell(1).font = { bold: true };
+      const longest = Math.max(
+        ...qcr.insurers.map((insurer) => terms.get(insurer.insurerId)?.[key]?.length ?? 0),
+      );
+      row.height = Math.max(18, Math.ceil(longest / 22) * 14);
+    }
   }
   sheet.addRow([]);
   labelled(sheet, 'Cheque / payment in favour of:', qcr.paymentInFavourOf ?? '', span);
@@ -301,6 +341,7 @@ export function buildQcrWorkbookDocument(
   client: ClientDoc,
   masters: RfqMasters & { addons: readonly CatalogItem<'addons'>[] },
   qcr: Qcr,
+  terms: InsurerTerms = new Map(),
 ): ExcelJS.Workbook {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Fiducial';
@@ -312,11 +353,14 @@ export function buildQcrWorkbookDocument(
       const filled = fillTerrorismNote(note, qcr);
       return filled ? [filled] : [];
     }),
+    terms,
   );
   schedule(workbook, record, client, masters, 'QCR', quotedOptions(qcr));
   annexure(workbook, record);
   riskDetails(workbook, record);
   addonCovers(workbook, record, masters.addons, { list: false });
+  addLocationSheets(workbook, record, client);
+  addExpiringPolicy(workbook, record, true);
   frameWorkbook(workbook);
   return workbook;
 }

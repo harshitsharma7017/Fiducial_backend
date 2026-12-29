@@ -31,9 +31,7 @@ export async function recordResponse(
   if (!canMoveInsurer(entry.status, input.status)) {
     throw conflict(
       ERROR_CODES.CONFLICT,
-      entry.status === 'NOT_SENT'
-        ? `${name} has not been sent the RFQ yet.`
-        : `${name} is ${INSURER_STATUS_LABELS[entry.status]}; it cannot be marked ${INSURER_STATUS_LABELS[input.status]}.`,
+      `${name} is ${INSURER_STATUS_LABELS[entry.status]}; it cannot be marked ${INSURER_STATUS_LABELS[input.status]}.`,
     );
   }
   const note = input.note ?? null;
@@ -45,6 +43,8 @@ export async function recordResponse(
     doc,
     {
       'insurers.$[target].status': input.status,
+      // An answer without the RFQ mailed from here is on the Data Sheet as it is now.
+      ...(entry.sentAt ? {} : { 'insurers.$[target].dataSheetVersion': before.dataSheetVersion }),
       'insurers.$[target].response': {
         status: input.status,
         note,

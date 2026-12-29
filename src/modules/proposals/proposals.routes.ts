@@ -1,10 +1,13 @@
 import type { ExistingOcrReader } from './existing-ocr-reader.ts';
-import { dataSheetWorkbook } from './data-sheet-export.ts';
+import { dataSheetDocument } from './data-sheet-export.ts';
 import { ClientModel } from '../clients/client.model.ts';
 import {
   CreateProposalRequestSchema,
+  DataSheetDownloadQuerySchema,
   DataSheetImportQuerySchema,
   DataSheetImportSchema,
+  DataSheetVersionsResponseSchema,
+  FloaterImportSchema,
   DataSheetInputSchema,
   ExistingOcrQuerySchema,
   ExistingOcrSchema,
@@ -63,10 +66,13 @@ import {
   refreshExistingPolicy,
   listProposals,
   markRfqSent,
+  proposalAtVersion,
+  proposalDataSheetVersions,
   proposalForRfq,
   restoreProposal,
   setInsurers,
   readDataSheetImport,
+  readFloaterImport,
   readExistingFromFile,
   updateDataSheet,
   type Actor,
@@ -180,21 +186,47 @@ export function createProposalsRouter(options: {
   router.get(
     '/:id/data-sheet/download',
     requirePermission('property.view'),
+    route(
+      { params: ProposalIdParamsSchema, query: DataSheetDownloadQuerySchema },
+      async ({ params, query }, _req, res) => {
+        const record = await proposalAtVersion(params.id, query.version);
+        const client = await ClientModel.findById(record.client.id).lean();
+        if (!client) throw notFound('The client of this case no longer exists');
+        const file = await dataSheetDocument(record, client, query);
+        res.setHeader('Content-Type', file.contentType);
+        res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(file.data);
+      },
+    ),
+  );
+
+  router.get(
+    '/:id/data-sheet/versions',
+    requirePermission('property.view'),
     route({ params: ProposalIdParamsSchema }, async ({ params }, _req, res) => {
-      const record = await getProposal(params.id);
-      const client = await ClientModel.findById(record.client.id, {
-        address: 1,
-        natureOfBusiness: 1,
-      }).lean();
-      const file = await dataSheetWorkbook(record, {
-        address: client?.address ?? { line1: '', city: '', state: '', pincode: '' },
-        natureOfBusiness: client?.natureOfBusiness ?? null,
-      });
-      res.setHeader('Content-Type', XLSX_CONTENT_TYPE);
-      res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
-      res.setHeader('Cache-Control', 'no-store');
-      res.send(file.data);
+      res.json(await proposalDataSheetVersions(params.id));
     }),
+  );
+
+  // The list of a floater's locations: any .xlsx or .csv, read as bytes whatever it is sent as.
+  router.post(
+    '/:id/data-sheet/floater-import',
+    requirePermission('property.edit'),
+    express.raw({
+      type: [XLSX_CONTENT_TYPE, 'text/csv', 'application/octet-stream'],
+      limit: MAX_DATA_SHEET_BYTES,
+    }),
+    route(
+      {
+        params: ProposalIdParamsSchema,
+        query: DataSheetImportQuerySchema,
+        body: z.instanceof(Buffer, { error: 'Upload the list of locations as the request body' }),
+      },
+      async ({ params, body }, _req, res) => {
+        res.json(await readFloaterImport(params.id, body));
+      },
+    ),
   );
 
   router.post(
@@ -470,7 +502,7 @@ documentRoute({
   tags: ['Proposals'],
   summary: 'Save the Data Sheet',
   description:
-    'Needs property.edit. Replaces the Data Sheet: locations with their Fire items, the Fire Option 2 and Option 3 lines (Option 3 is Fire only: the other sections are quoted at Option 1 in it), the other sections (with their lines in three options, the Burglary basis and the add-on covers asked for), the product and add-ons, a renewal’s Existing column, claims and notes. A measured item without an amount is priced as area × rate. With a basis, Burglary’s sum insured is the Fire contents. A product the Fire sum insured does not suggest needs product.reason, and add-ons must come from the product’s lists (400 otherwise). 409 PROPOSAL_LOCKED once the RFQ has been sent. Audited.',
+    'Needs property.edit. Replaces the Data Sheet: locations with their Fire items, the Fire Option 2 and Option 3 lines (Option 3 is Fire only: the other sections are quoted at Option 1 in it), the other sections (with their lines in three options, the Burglary basis and the add-on covers asked for), the product and add-ons, a renewal’s Existing column, claims and notes. A measured item without an amount is priced as area × rate. With a basis, Burglary’s sum insured is the Fire contents. A product the Fire sum insured does not suggest needs product.reason, and add-ons must come from the product’s lists (400 otherwise). Once the RFQ has gone to an insurer, a changed Data Sheet becomes its next version (dataSheetVersion) and the one it replaces is kept. 409 PROPOSAL_LOCKED once the case is placed or closed. Audited.',
   request: { params: ProposalIdParamsSchema, body: json(DataSheetInputSchema) },
   responses: {
     200: { description: 'The proposal', ...json(ProposalRecordSchema) },
@@ -482,16 +514,52 @@ documentRoute({
   method: 'get',
   path: '/api/v1/proposals/{id}/data-sheet/download',
   tags: ['Proposals'],
-  summary: 'Download the Data Sheet as Excel, in the client’s layout',
+  summary: 'Download the Data Sheet as Excel or PDF, in the client’s layout',
   description:
-    'Needs property.view. One sheet per risk location (the other sections on the first), then the Annexure, filled with the case’s figures, for the client to update; the same file is read back by the Data Sheet import.',
-  request: { params: ProposalIdParamsSchema },
+    'Needs property.view. One sheet per risk location (the other sections on the first), then the Annexure, with the letterhead; continuing cases have an Existing column. proposed=blank leaves the Proposed figures for the client to fill; version takes an earlier version of the Data Sheet. The Excel is read back by the Data Sheet import.',
+  request: { params: ProposalIdParamsSchema, query: DataSheetDownloadQuerySchema },
   responses: {
     200: {
-      description: 'The workbook',
-      content: { [XLSX_CONTENT_TYPE]: { schema: z.string() } },
+      description: 'The file',
+      content: {
+        [XLSX_CONTENT_TYPE]: { schema: z.string() },
+        [PDF_CONTENT_TYPE]: { schema: z.string() },
+      },
     },
+    ...errorResponses(400, 401, 403, 404),
+  },
+});
+
+documentRoute({
+  method: 'get',
+  path: '/api/v1/proposals/{id}/data-sheet/versions',
+  tags: ['Proposals'],
+  summary: 'The versions of the Data Sheet',
+  description:
+    'Needs property.view. The current version, and each earlier one with when and by whom it was replaced. A Data Sheet gets its next version when it changes after the RFQ has gone to an insurer.',
+  request: { params: ProposalIdParamsSchema },
+  responses: {
+    200: { description: 'The versions', ...json(DataSheetVersionsResponseSchema) },
     ...errorResponses(401, 403, 404),
+  },
+});
+
+documentRoute({
+  method: 'post',
+  path: '/api/v1/proposals/{id}/data-sheet/floater-import',
+  tags: ['Proposals'],
+  summary: 'Read a floater’s locations from a list',
+  description: `Needs property.edit. The list (.xlsx or .csv, up to ${MAX_DATA_SHEET_BYTES / 1024 / 1024} MB) is the request body: a heading row with a Location or Address column, and Pincode and Sum Insured if known, then one location on each row. Answers the locations read, with warnings; nothing is saved. 400 for a file without such a list; 409 PROPOSAL_LOCKED once the case is placed or closed.`,
+  request: {
+    params: ProposalIdParamsSchema,
+    query: DataSheetImportQuerySchema,
+    body: {
+      content: { 'application/octet-stream': { schema: z.string().meta({ format: 'binary' }) } },
+    },
+  },
+  responses: {
+    200: { description: 'The locations read', ...json(FloaterImportSchema) },
+    ...errorResponses(400, 401, 403, 404, 409, 413),
   },
 });
 
@@ -500,7 +568,7 @@ documentRoute({
   path: '/api/v1/proposals/{id}/data-sheet/import',
   tags: ['Proposals'],
   summary: 'Read the client’s Data Sheet workbook',
-  description: `Needs property.edit. The workbook (.xlsx, up to ${MAX_DATA_SHEET_BYTES / 1024 / 1024} MB) is the request body, in the client’s Data Sheet format: each "DATA SHEET FOR PROPERTY INSURANCE" sheet is one location (Fire lines with sq ft × rate, hypothecation, stock in the open, risk features), with the other sections and the Annexure for the case. Answers what it read, the location each sheet most likely is, and warnings; nothing is saved (the web app fills the Data Sheet form, to be saved there). 400 for a file that is not such a workbook; 409 PROPOSAL_LOCKED once the RFQ has been sent.`,
+  description: `Needs property.edit. The workbook (.xlsx, up to ${MAX_DATA_SHEET_BYTES / 1024 / 1024} MB) is the request body, in the client’s Data Sheet format: each "DATA SHEET FOR PROPERTY INSURANCE" sheet is one location (Fire lines with sq ft × rate, hypothecation, stock in the open, risk features), with the other sections and the Annexure for the case. Answers what it read, the location each sheet most likely is, and warnings; nothing is saved (the web app fills the Data Sheet form, to be saved there). 400 for a file that is not such a workbook; 409 PROPOSAL_LOCKED once the case is placed or closed.`,
   request: {
     params: ProposalIdParamsSchema,
     query: DataSheetImportQuerySchema,
@@ -519,7 +587,7 @@ documentRoute({
   path: '/api/v1/proposals/{id}/data-sheet/existing-ocr',
   tags: ['Proposals'],
   summary: 'Read the existing sum insured from a policy file (OCR)',
-  description: `Needs property.edit. The existing policy’s schedule (PDF, PNG or JPEG, up to ${MAX_EXISTING_OCR_BYTES / 1024 / 1024} MB) is the request body. Answers candidate values for the Data Sheet’s Existing column (insurer, policy number, Fire lines and total, other sections’ sum insured and lines) with warnings; nothing is saved. Without OCR_PROVIDER=gemini, or for a file that cannot be read, manualEntryRequired is true. 503 when the reading service fails; 409 PROPOSAL_LOCKED once the RFQ has been sent.`,
+  description: `Needs property.edit. The existing policy’s schedule (PDF, PNG or JPEG, up to ${MAX_EXISTING_OCR_BYTES / 1024 / 1024} MB) is the request body. Answers candidate values for the Data Sheet’s Existing column (insurer, policy number, Fire lines and total, other sections’ sum insured and lines) with warnings; nothing is saved. Without OCR_PROVIDER=gemini, or for a file that cannot be read, manualEntryRequired is true. 503 when the reading service fails; 409 PROPOSAL_LOCKED once the case is placed or closed.`,
   request: {
     params: ProposalIdParamsSchema,
     query: ExistingOcrQuerySchema,
@@ -573,7 +641,7 @@ documentRoute({
   tags: ['Proposals'],
   summary: 'Mark the RFQ as sent outside the app',
   description:
-    'Needs property.send. Records that the RFQ was sent to these insurers (already on the proposal) another way: who, when and the quote due date (dueDate, else the case’s). The proposal moves to RFQ Sent and its Data Sheet locks. Audited as a send.',
+    'Needs property.send. Records that the RFQ was sent to these insurers (already on the proposal) another way: who, when and the quote due date (dueDate, else the case’s). The proposal moves to RFQ Sent; a Data Sheet changed afterwards becomes its next version. Audited as a send.',
   request: { params: ProposalIdParamsSchema, body: json(MarkRfqSentRequestSchema) },
   responses: {
     200: { description: 'The proposal', ...json(ProposalRecordSchema) },

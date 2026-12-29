@@ -46,6 +46,7 @@ import {
   keepStage,
   loadDoc,
   recordOf,
+  statusOnceSent,
   type Actor,
 } from './proposals.service.ts';
 import { readFile } from '../files/file-store.ts';
@@ -245,6 +246,8 @@ async function claim(
   insurerId: string,
   statuses: readonly InsurerStatus[],
   sendId: string,
+  /** The RFQ only: when it was last sent, so one just sent from another tab is not sent again. */
+  lastSentAt?: string | null,
 ): Promise<boolean> {
   const now = new Date();
   const result = await ProposalModel.collection.updateOne(
@@ -255,6 +258,9 @@ async function claim(
         {
           'target.insurerId': new Types.ObjectId(insurerId),
           'target.status': { $in: [...statuses] },
+          ...(lastSentAt === undefined
+            ? {}
+            : { 'target.sentAt': lastSentAt === null ? null : new Date(lastSentAt) }),
           $or: [
             { 'target.sending': null },
             { 'target.sending.at': { $lt: new Date(now.getTime() - CLAIM_STALE_MS) } },
@@ -330,7 +336,15 @@ async function deliver(delivery: Delivery): Promise<SendResult> {
   const nextStatus: InsurerStatus = !sent.ok
     ? insurer.status
     : kind === 'RFQ'
-      ? 'SENT'
+      ? statusOnceSent(
+          {
+            ...insurer,
+            dataSheetVersion: doc.insurers.find(
+              (entry) => entry.insurerId.toHexString() === insurer.insurerId,
+            )?.dataSheetVersion,
+          },
+          record.dataSheetVersion,
+        )
       : 'REMINDED';
   // $[target] is the insurer; $[waiting] is the insurer only while its status still allows this
   // mail, so an answer recorded meanwhile is never overwritten by Sent or Reminded.
@@ -345,7 +359,8 @@ async function deliver(delivery: Delivery): Promise<SendResult> {
   };
   if (sent.ok && kind === 'RFQ') {
     Object.assign(set, {
-      'insurers.$[waiting].status': 'SENT',
+      'insurers.$[waiting].status': nextStatus,
+      'insurers.$[waiting].dataSheetVersion': record.dataSheetVersion,
       'insurers.$[waiting].sentVia': 'APP',
       'insurers.$[waiting].sentAt': at,
       'insurers.$[waiting].sentBy': actorId,
@@ -363,7 +378,7 @@ async function deliver(delivery: Delivery): Promise<SendResult> {
   if (sent.ok) {
     arrayFilters.push({
       'waiting.insurerId': insurerKey,
-      'waiting.status': { $in: kind === 'RFQ' ? ['NOT_SENT'] : ['SENT', 'REMINDED'] },
+      'waiting.status': { $in: kind === 'RFQ' ? [insurer.status] : ['SENT', 'REMINDED'] },
     });
   }
 
@@ -491,13 +506,14 @@ export async function sendRfq(
     const entry = done.get(recipient.insurer.insurerId);
     if (entry) results.set(recipient.insurer.insurerId, resultFromLog(recipient.insurer, entry));
   }
-  // Requirement 4.9: naming an insurer that already has the RFQ refuses the send. (One sent by
-  // this same sendId is answered from the log above; one sent by a racing send is SKIPPED below.)
-  const alreadySent = pending.filter((recipient) => recipient.insurer.status !== 'NOT_SENT');
+  // Requirement 4.9: naming an insurer that already has the RFQ refuses the send, unless the Data
+  // Sheet was revised since. (One sent by this same sendId is answered from the log above; one
+  // sent by a racing send is SKIPPED below.)
+  const alreadySent = pending.filter((recipient) => !recipient.insurer.rfqDue);
   if (alreadySent.length > 0) {
     throw conflict(
       ERROR_CODES.CONFLICT,
-      `The RFQ was already sent to ${alreadySent.map((recipient) => nameOf(recipient.insurer)).join('; ')}. Choose only insurers that are Not sent.`,
+      `The RFQ was already sent to ${alreadySent.map((recipient) => nameOf(recipient.insurer)).join('; ')}. Choose only insurers that do not have this version.`,
       { insurerIds: alreadySent.map((recipient) => recipient.insurer.insurerId) },
     );
   }
@@ -509,7 +525,8 @@ export async function sendRfq(
     ]);
     for (const recipient of pending) {
       const insurerId = recipient.insurer.insurerId;
-      if (!(await claim(doc, insurerId, ['NOT_SENT'], input.sendId))) {
+      const { status, sentAt } = recipient.insurer;
+      if (!(await claim(doc, insurerId, [status], input.sendId, sentAt))) {
         results.set(insurerId, skipped(recipient.insurer));
         continue;
       }

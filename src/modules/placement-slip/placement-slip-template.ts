@@ -36,6 +36,7 @@ import {
   policyYear,
 } from '../proposals/rfq-template.ts';
 import type { RfqMasters } from '../proposals/rfq-workbook.ts';
+import { addLocationSheets } from '../proposals/rfq-extras.ts';
 
 // The placement slip in the client's own format: "premium details" for the insurer the client
 // accepted (its name, capacity and premium per section, net, GST and total), the schedule for the
@@ -133,6 +134,13 @@ export function recordForOption(
         proposed2: null,
         proposed3: null,
       })),
+      extras: record.fire.extras.map((extra) => ({
+        ...extra,
+        existing: null,
+        proposed1: pickFire(extra),
+        proposed2: null,
+        proposed3: null,
+      })),
       existing: null,
       proposed1: pickFire(record.fire),
       proposed2: null,
@@ -151,6 +159,12 @@ export function recordForOption(
             : section.lines,
       lines2: {},
       existingLines: {},
+      // The basis of the option accepted.
+      basis:
+        (option === 'P2' ? section.basis2 : option === 'EXISTING' ? section.existingBasis : null) ??
+        section.basis,
+      basis2: null,
+      existingBasis: null,
       basisAmounts: section.basisAmounts
         ? {
             proposed1:
@@ -471,5 +485,6 @@ export function fillPlacementSlipTemplate(
   if (annexure) fillAnnexure(annexure, projected);
   const risk = sheetNamed(workbook, SHEETS.risk);
   if (risk) fillRiskDetails(risk, record);
+  addLocationSheets(workbook, projected, client);
   workbook.creator = 'Fiducial';
 }

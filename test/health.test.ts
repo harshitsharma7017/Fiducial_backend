@@ -130,6 +130,8 @@ describe('API documentation', () => {
         'GET /api/v1/proposals/{id}',
         'PUT /api/v1/proposals/{id}/data-sheet',
         'GET /api/v1/proposals/{id}/data-sheet/download',
+        'GET /api/v1/proposals/{id}/data-sheet/versions',
+        'POST /api/v1/proposals/{id}/data-sheet/floater-import',
         'POST /api/v1/proposals/{id}/data-sheet/import',
         'POST /api/v1/proposals/{id}/data-sheet/existing-ocr',
         'PUT /api/v1/proposals/{id}/insurers',

@@ -6,6 +6,7 @@ import { optionSumInsured, quoteOptionsOf } from './quotes.ts';
 
 const fire = (proposed2: string | null, proposed3: string | null) => ({
   groups: [],
+  extras: [],
   existing: null,
   proposed1: '100',
   proposed2,

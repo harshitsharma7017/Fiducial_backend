@@ -242,7 +242,7 @@ describe('Q-1, Q-2: a quote per insurer per option, its totals and deviations', 
     ]);
   });
 
-  it('takes only the options and sections the RFQ asked for, from insurers that have it', async () => {
+  it('takes only the options and sections the RFQ asked for, also from an insurer not mailed from here', async () => {
     const pdf = await upload(fort(), PDF, 'q.pdf').expect(201);
     const body = { sections: SECTIONS, attachmentIds: [pdf.body.id] };
     await quote(fort(), { ...body, option: 'EXISTING' }).expect(400);
@@ -252,8 +252,17 @@ describe('Q-1, Q-2: a quote per insurer per option, its totals and deviations', 
       reason: 'x',
       sections: [{ code: 'EEI', sumInsured: null, premium: '100' }],
     }).expect(400);
-    const notSent = await quote(notSentId, { ...body, option: 'P1' });
-    expect(notSent.status).toBe(409);
+    // Its attachment must be its own; then its quote is taken (client review, 28 Dec 2026).
+    await quote(notSentId, { ...body, option: 'P1' }).expect(400);
+    const own = await upload(notSentId, PDF, 'thane.pdf').expect(201);
+    const taken = await quote(notSentId, {
+      sections: SECTIONS,
+      attachmentIds: [own.body.id],
+      option: 'P1',
+    }).expect(201);
+    expect(
+      taken.body.insurers.find((i: { insurerId: string }) => i.insurerId === notSentId).status,
+    ).toBe('QUOTED');
   });
 });
 

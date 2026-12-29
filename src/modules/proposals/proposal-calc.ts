@@ -6,7 +6,9 @@ import {
   PROPOSAL_STAGES,
   SECTION_LINES,
   SUM_INSURED_LINES,
+  formatIndianNumber,
   isAnnexureSection,
+  wholeRupees,
   type BurglaryBasis,
   type FireGroup,
   type FireItemKey,
@@ -63,6 +65,21 @@ export interface LocationValues {
   /** D1: the location's buildings, all in the Fire BUILDING line. */
   buildings?: readonly BuildingValues[];
   fire: readonly FireItemValues[];
+  /** The sum insured here of each Fire item added on the case, by its id. */
+  extras?: readonly { id: string; amount: string | null }[];
+}
+
+/** A Fire item added on the case (fireExtras): its figures typed for the whole case. */
+export interface FireExtraValues {
+  id: string;
+  option1: string | null;
+  option2: string | null;
+  option3: string | null;
+}
+
+/** A location's items added on the case, added up. */
+export function extrasTotal(location: LocationValues): Decimal {
+  return sumOf((location.extras ?? []).map((extra) => new Decimal(extra.amount ?? 0)));
 }
 
 /** The total sum insured of a location's buildings (D1). */
@@ -73,6 +90,13 @@ export function buildingsTotal(location: LocationValues): Decimal {
 export interface FireTotals {
   groups: Array<{
     group: FireGroup;
+    proposed1: Decimal;
+    proposed2: Decimal | null;
+    proposed3: Decimal | null;
+  }>;
+  /** The items added on the case, each a line of its own. */
+  extras: Array<{
+    id: string;
     proposed1: Decimal;
     proposed2: Decimal | null;
     proposed3: Decimal | null;
@@ -94,6 +118,7 @@ export function fireTotals(
   option2: ReadonlyMap<FireGroup, string | null>,
   option3: ReadonlyMap<FireGroup, string | null> = new Map(),
   option1Override: ReadonlyMap<FireGroup, string | null> = new Map(),
+  fireExtras: readonly FireExtraValues[] = [],
 ): FireTotals {
   const groups = FIRE_GROUPS.map((group) => {
     const items = sumOf(
@@ -118,11 +143,28 @@ export function fireTotals(
       proposed3: third === null ? null : new Decimal(third),
     };
   });
-  const seconds = groups.flatMap((line) => (line.proposed2 === null ? [] : [line.proposed2]));
-  const thirds = groups.flatMap((line) => (line.proposed3 === null ? [] : [line.proposed3]));
+  const optional = (value: string | null) => (value === null ? null : new Decimal(value));
+  const extras = fireExtras.map((extra) => ({
+    id: extra.id,
+    proposed1:
+      optional(extra.option1) ??
+      sumOf(
+        locations.flatMap((location) =>
+          (location.extras ?? [])
+            .filter((item) => item.id === extra.id)
+            .map((item) => new Decimal(item.amount ?? 0)),
+        ),
+      ),
+    proposed2: optional(extra.option2),
+    proposed3: optional(extra.option3),
+  }));
+  const lines = [...groups, ...extras];
+  const seconds = lines.flatMap((line) => (line.proposed2 === null ? [] : [line.proposed2]));
+  const thirds = lines.flatMap((line) => (line.proposed3 === null ? [] : [line.proposed3]));
   return {
     groups,
-    proposed1: sumOf(groups.map((line) => line.proposed1)),
+    extras,
+    proposed1: sumOf(lines.map((line) => line.proposed1)),
     proposed2: seconds.length > 0 ? sumOf(seconds) : null,
     proposed3: thirds.length > 0 ? sumOf(thirds) : null,
   };
@@ -162,14 +204,20 @@ export function contentsTotals(
   );
   const proposed1 = sumOf(
     totals.groups.flatMap((line) => (line.group === 'BUILDING' ? [] : [line.proposed1])),
-  ).plus(civilItems);
+  )
+    .plus(civilItems)
+    // The items added on the case are contents too.
+    .plus(sumOf(totals.extras.map((extra) => extra.proposed1)));
   // Option 2 is entered per Fire line, not per item: the BUILDING line's Option 2 is one typed
   // figure that represents the whole building line (buildings included) and cannot be split into a
   // buildings-only part, so it stays excluded from the Burglary base — the same as before D3.
   // Burglary Option 2 therefore sums the second figures of the non-building lines only.
-  const seconds = totals.groups.flatMap((line) =>
-    line.group !== 'BUILDING' && line.proposed2 !== null ? [line.proposed2] : [],
-  );
+  const seconds = [
+    ...totals.groups.flatMap((line) =>
+      line.group !== 'BUILDING' && line.proposed2 !== null ? [line.proposed2] : [],
+    ),
+    ...totals.extras.flatMap((extra) => (extra.proposed2 === null ? [] : [extra.proposed2])),
+  ];
   return {
     proposed1,
     proposed2: seconds.length > 0 ? sumOf(seconds) : null,
@@ -191,6 +239,8 @@ export interface SheetValues {
     included: boolean;
     proposed1: string | null;
     basis?: BurglaryBasis | null;
+    /** The sum insured split by location, when it is. */
+    byLocation?: readonly { amount: string }[];
   }>;
   /** The product (C-1), when there is one. */
   product?: {
@@ -214,7 +264,7 @@ export function missingForRfq(sheet: SheetValues): string[] {
   const missing: string[] = [];
   if (sheet.locations.length === 0) missing.push('Add at least one risk location.');
   for (const location of sheet.locations) {
-    const items = sumOf(location.fire.map(itemSumInsured));
+    const items = sumOf(location.fire.map(itemSumInsured)).plus(extrasTotal(location));
     if (items.plus(buildingsTotal(location)).isZero()) {
       missing.push(`Enter the Fire sums insured for ${location.name}.`);
     }
@@ -238,6 +288,18 @@ export function missingForRfq(sheet: SheetValues): string[] {
               : `${name}: enter the Proposed 1 sum insured, or leave the section out.`,
       );
     }
+  }
+  // A split by location must add up to the section's sum insured.
+  for (const section of sheet.sections) {
+    const split = section.byLocation ?? [];
+    if (!section.included || split.length === 0 || section.proposed1 === null) continue;
+    const total = sumOf(split.map((entry) => new Decimal(entry.amount)));
+    // To the rupee, as the split is typed (a derived sum insured can carry paise).
+    if (total.minus(section.proposed1).abs().lessThan(1)) continue;
+    const name = section.name ?? OTHER_SECTION_LABELS[section.code];
+    missing.push(
+      `${name}: the locations add up to ₹${formatIndianNumber(total.toFixed(0), 0)}, but its sum insured is ₹${formatIndianNumber(wholeRupees(section.proposed1), 0)}. Make them agree.`,
+    );
   }
   // A product outside the suggestion needs the reason (the ranges may change after it was chosen).
   if (sheet.product?.source === 'OVERRIDE' && !sheet.product.reason) {

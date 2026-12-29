@@ -8,6 +8,7 @@ import {
   wholeRupees,
   FIRE_GROUP_LABELS,
   FIRE_GROUPS,
+  FIRST_FIRE_EXTRA_NUMBER,
   RISK_DETAIL_FIELDS,
   SECTION_LINES,
   formatDate,
@@ -18,7 +19,6 @@ import {
   type AnnexureSection,
   type CatalogItem,
   type Cover,
-  sectionNamed,
   type FireGroup,
   type OtherSection,
   type ProposalRecord,
@@ -52,8 +52,16 @@ import {
 } from '../documents/excel-template.ts';
 import { letterheadOf } from '../documents/sheet-pdf.ts';
 import type { ClientDoc } from '../clients/client.model.ts';
+import { occupancyText } from '../clients/clients.mapper.ts';
 import { BURGLARY_CONTENTS_LABEL, burglaryContentsLines } from './burglary-breakdown.ts';
-import { filled, locationsTotal, type RfqMasters } from './rfq-workbook.ts';
+import {
+  burglaryBasisRows,
+  clausesFor,
+  filled,
+  locationsTotal,
+  terrorismRefused,
+  type RfqMasters,
+} from './rfq-workbook.ts';
 
 // The RFQ in the client's own template (R-3): the uploaded workbook is filled in place, so its
 // sheets, merged cells, formulas, print areas and logo stay as the client made them. Every place
@@ -403,7 +411,13 @@ function fillPremiumDetails(sheet: ExcelJS.Worksheet, context: FillContext) {
       if (renewal && existingSumColumn)
         setValue(sheet, row, existingSumColumn, amount(last?.sumInsured), { rupees: true });
       if (renewal && existingPremiumColumn)
-        setValue(sheet, row, existingPremiumColumn, amount(last?.premium), { rupees: true });
+        setValue(
+          sheet,
+          row,
+          existingPremiumColumn,
+          record.print.lastYearPremium ? amount(last?.premium) : null,
+          { rupees: true },
+        );
       // Option 3 is a Fire figure: the other sections are quoted at their Option 1 figures in it.
       const value =
         plan.option === 'EXISTING'
@@ -438,6 +452,7 @@ function fillPremiumDetails(sheet: ExcelJS.Worksheet, context: FillContext) {
             columns: { with: withColumn, without: withoutColumn, existing: existingPremiumColumn },
             renewal,
             gstRatePercent: context.masters.gstRatePercent,
+            refused: terrorismRefused(record),
           })
         : end;
     if (lastShown === 0) lastShown = blockEnd;
@@ -520,6 +535,8 @@ function terrorismTotals(
     columns: { with: number; without: number; existing: number | null };
     renewal: boolean;
     gstRatePercent: string;
+    /** The Terrorism cover is not required: the premium with it is not asked for. */
+    refused: boolean;
   },
 ): number {
   const netRow = findRow(sheet, 'Net Premium', { from: block.top, to: block.end });
@@ -542,8 +559,9 @@ function terrorismTotals(
       existing: block.renewal,
     },
   ];
-  const left = Math.min(block.columns.with, block.columns.without);
-  const right = Math.max(block.columns.with, block.columns.without);
+  const { without } = block.columns;
+  const left = block.refused ? without : Math.min(block.columns.with, without);
+  const right = block.refused ? without : Math.max(block.columns.with, without);
   for (const group of groups) {
     const [net, gst, total] = [group.heading + 1, group.heading + 2, group.heading + 3];
     // The heading spans the table.
@@ -579,6 +597,10 @@ function terrorismTotals(
       figure(block.columns.existing, block.columns.existing);
     }
     restyle(sheet.getCell(total, 1), { font: { ...sheet.getCell(total, 1).font, bold: true } });
+    if (block.refused && group.heading === withHeading) {
+      for (const row of [group.heading, net, gst, total]) sheet.getRow(row).hidden = true;
+      sheet.getColumn(block.columns.with).hidden = true;
+    }
   }
   return withTotal + 4;
 }
@@ -627,24 +649,7 @@ function scheduleBlocks(
  */
 function fillClauses(sheet: ExcelJS.Worksheet, context: FillContext) {
   const { record, masters, document } = context;
-  const quoted = new Set<string>([
-    'FIRE',
-    ...record.sections.filter((section) => section.included).map((section) => section.code),
-  ]);
-  let clauses = (masters.clauses ?? []).filter(
-    (clause) =>
-      clause.active &&
-      (document === 'QCR'
-        ? clause.onQcr
-        : document === 'PLACEMENT_SLIP'
-          ? clause.onPlacementSlip
-          : clause.onRfq) &&
-      (clause.sections.length === 0 ||
-        clause.sections.some((name) => {
-          const code = sectionNamed(name, masters.sections);
-          return code !== null && quoted.has(code);
-        })),
-  );
+  const clauses = clausesFor(record, masters, document);
   const banks = [
     ...new Set(
       record.locations.flatMap((location) =>
@@ -661,10 +666,6 @@ function fillClauses(sheet: ExcelJS.Worksheet, context: FillContext) {
     if (bankRow && banks.length > 0) setValue(sheet, bankRow, 2, bankText);
     else if (bankRow) hideRow(sheet, bankRow);
     return;
-  }
-  // Without a bank (no hypothecation), the Agreed Bank Clause is left out.
-  if (banks.length === 0) {
-    clauses = clauses.filter((clause) => !/^agreed bank clause/i.test(clause.text));
   }
   const end = findRow(sheet, 'Warranties', { from: title + 1, prefix: true }) ?? title + 1;
   const printed = printColumns(sheet);
@@ -686,7 +687,7 @@ function fillClauses(sheet: ExcelJS.Worksheet, context: FillContext) {
     const row = title + 1 + offset;
     clearCells(sheet, { from: row, to: row }, { from: printed.from, to: printed.to });
     sheet.getRow(row).hidden = false;
-    const text = /^agreed bank clause/i.test(clause.text) ? bankText : clause.text;
+    const { text } = clause;
     setValue(sheet, row, printed.from, clause.heading);
     if (printed.to > printed.from + 1) sheet.mergeCells(row, printed.from + 1, row, printed.to);
     setValue(sheet, row, printed.from + 1, text);
@@ -820,7 +821,7 @@ export function fillSchedule(sheet: ExcelJS.Worksheet, context: FillContext) {
         : 'For 1 year from date of payment';
   const values: Record<(typeof SCHEDULE_LABELS)[number], string> = {
     'Insured Name': client.name,
-    'Insured GST No': client.gstin ?? '',
+    'Insured GST No': record.client.gstin ?? '',
     'Communication Address': address,
     // With several locations, the total of all of them under their lines.
     'Risk Location': [
@@ -833,9 +834,7 @@ export function fillSchedule(sheet: ExcelJS.Worksheet, context: FillContext) {
     ].join('\n'),
     'Policy Period': period,
     'Nature of business': client.natureOfBusiness ?? '—',
-    Occupancy: client.occupancy
-      ? `${client.occupancy.tacCode} — ${client.occupancy.description}`
-      : '—',
+    Occupancy: occupancyText(client) ?? '—',
   };
   for (const label of SCHEDULE_LABELS) {
     const row = findRow(sheet, label);
@@ -859,6 +858,17 @@ export function fillSchedule(sheet: ExcelJS.Worksheet, context: FillContext) {
       setValue(sheet, row, 1, 'Existing Insurer');
     }
     if (row) setValue(sheet, row, 2, existing.insurer);
+  }
+
+  // The Data Sheet's note is for the insurer: on the RFQ, never the QCR (28 Dec 2026).
+  const occupancyRow = findRow(sheet, 'Occupancy');
+  if (context.document === 'RFQ' && record.notes && occupancyRow) {
+    insertRows(sheet, occupancyRow + 1, 1, occupancyRow);
+    setValue(sheet, occupancyRow + 1, 1, 'Note to Insurer');
+    setValue(sheet, occupancyRow + 1, 2, record.notes);
+    const note = sheet.getCell(occupancyRow + 1, 2);
+    restyle(note, { alignment: { ...note.alignment, wrapText: true } });
+    sheet.getRow(occupancyRow + 1).height = Math.max(15, Math.ceil(record.notes.length / 90) * 15);
   }
 
   // The Fire table: Existing, Option 1, 2 and 3 by line.
@@ -981,6 +991,27 @@ export function fillSchedule(sheet: ExcelJS.Worksheet, context: FillContext) {
     sumInsuredColumn: option1Column,
   });
 
+  // The items added on the case, each a line of its own above the total.
+  const extras = record.fire.extras.filter((extra) =>
+    [extra.existing, extra.proposed1, extra.proposed2, extra.proposed3].some(filled),
+  );
+  if (extras.length > 0) {
+    const at = totalRowOf();
+    insertRows(sheet, at, extras.length, findLine('STOCKS') ?? at - 1);
+    extras.forEach((extra, index) => {
+      setValue(sheet, at + index, 1, String(FIRST_FIRE_EXTRA_NUMBER + index));
+      setValue(sheet, at + index, 2, extra.description);
+      writeFigures(
+        at + index,
+        extra.existing,
+        blankZero(extra.proposed1),
+        blankZero(extra.proposed2),
+        true,
+        blankZero(extra.proposed3),
+      );
+    });
+  }
+
   const total = findRow(sheet, FIRE_TOTAL_LABEL, { column: 2, from: fireRow, prefix: true });
   if (total)
     writeFigures(
@@ -1026,8 +1057,9 @@ export function fillSchedule(sheet: ExcelJS.Worksheet, context: FillContext) {
           },
       ]
     : active;
-  if (productRow && context.document === 'RFQ' && !decided) {
-    // The RFQ leaves out "Policy to be chosen" and its list: it prints the policy once chosen.
+  if (productRow && context.document === 'RFQ') {
+    // The RFQ prints neither the policies to choose from nor the one chosen with its sum insured
+    // range (client review, 28 Dec 2026).
     const block = sheet.getCell(productRow, 1);
     let rows = 1;
     while (
@@ -1135,14 +1167,17 @@ export function fillSchedule(sheet: ExcelJS.Worksheet, context: FillContext) {
       writeFigures(first, last?.sumInsured, section.proposed1, section.proposed2);
     }
     if (hasBasis(section.code) && section.basis && section.basisAmounts) {
-      const row = basisRow(sheet, block, section.basis);
-      if (row)
-        writeFigures(
-          row,
-          last?.sumInsured,
-          section.basisAmounts.proposed1,
-          section.basisAmounts.proposed2,
-        );
+      const bases = burglaryBasisRows(section);
+      const kept: number[] = [];
+      for (const line of bases) {
+        const at = scheduleBlocks(sheet).get(section.code) ?? block;
+        const row = basisRow(sheet, at, line.basis, kept);
+        if (!row) continue;
+        kept.push(row);
+        writeFigures(row, line.existing, line.proposed1, line.proposed2);
+      }
+      // Nothing on any basis: the template's own basis rows are left out.
+      if (bases.length === 0) basisRow(sheet, block, section.basis);
     }
     const blockEnd = scheduleBlocks(sheet).get(section.code)?.end ?? block.end;
     // The Option 3 column is Fire's: the sections are quoted at Option 1 in it.
@@ -1191,6 +1226,7 @@ export function fillSchedule(sheet: ExcelJS.Worksheet, context: FillContext) {
   }
 
   fillClauses(sheet, context);
+  if (context.document === 'RFQ') hideWarranties(sheet, record);
 
   // The S No of each block reads 1, 2, 3… whatever was left out, centred; the column headings are
   // highlighted. The notes are not on the schedule (client review, 27 Oct 2026): the RFQ and the
@@ -1216,6 +1252,23 @@ export function fillSchedule(sheet: ExcelJS.Worksheet, context: FillContext) {
   }
 }
 
+/**
+ * The RFQ leaves out the clauses, and the template's "Warranties / Conditions & Excess" rows, as
+ * the case's print options say.
+ */
+function hideWarranties(sheet: ExcelJS.Worksheet, record: ProposalRecord) {
+  const clauses = findRow(sheet, 'Clauses to be attached');
+  const warranties = findRow(sheet, 'Warranties', { prefix: true });
+  const { print } = record;
+  if (warranties && !print.warranties && !print.conditions && !print.exclusions) {
+    const last = findRow(sheet, 'Excess', { from: warranties }) ?? warranties;
+    for (let row = warranties; row <= last; row += 1) sheet.getRow(row).hidden = true;
+  }
+  if (clauses && warranties && !print.clauses) {
+    for (let row = clauses; row < warranties; row += 1) sheet.getRow(row).hidden = true;
+  }
+}
+
 /** Each block's numbered rows (Fire and every section), numbered again in order. */
 function renumberSchedule(sheet: ExcelJS.Worksheet, header: number) {
   const end = findRow(sheet, 'Clauses to be attached') ?? sheet.rowCount + 1;
@@ -1233,9 +1286,10 @@ function renumberSchedule(sheet: ExcelJS.Worksheet, header: number) {
 }
 
 /**
- * The notes of a document: what the Data Sheet adds (hypothecation, stock in the open, its notes
- * for the insurers), then the standard notes marked for the document. Only the QCR prints them,
- * on its premium comparison under the recommendation (client review, 27 Oct 2026).
+ * The notes of a document: what the Data Sheet adds (hypothecation, stock in the open), then the
+ * standard notes marked for the document. Only the QCR prints them, on its premium comparison
+ * under the recommendation (client review, 27 Oct 2026). The Data Sheet's note to the insurers is
+ * the RFQ's, not the QCR's (28 Dec 2026).
  */
 export function documentNotes(context: FillContext): string[] {
   const { record, masters } = context;
@@ -1252,7 +1306,6 @@ export function documentNotes(context: FillContext): string[] {
         ? [`Stock kept at open space (${name(location)}): ${location.openStock}`]
         : [],
     ),
-    ...(record.notes ? [`Notes for the insurers: ${record.notes}`] : []),
     ...masters.notes
       .filter(
         (note) =>
@@ -1284,6 +1337,8 @@ function basisRow(
   sheet: ExcelJS.Worksheet,
   block: { title: number; end: number },
   basis: keyof typeof BURGLARY_BASIS_LABELS,
+  /** Rows of the section's other bases, already written. */
+  kept: readonly number[] = [],
 ): number | null {
   const rows: number[] = [];
   for (let row = block.title + 1; row <= block.end; row += 1) {
@@ -1304,7 +1359,10 @@ function basisRow(
     setValue(sheet, last + 1, 2, label);
     chosen = last + 1;
   }
-  for (const row of rows) if (row !== chosen) sheet.getRow(row).hidden = true;
+  for (const row of rows) {
+    if (row !== chosen && !kept.includes(row)) sheet.getRow(row).hidden = true;
+  }
+  sheet.getRow(chosen).hidden = false;
   return chosen;
 }
 

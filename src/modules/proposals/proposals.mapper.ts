@@ -10,6 +10,7 @@ import {
   hasBasis,
   hasRfq,
   isOverdue,
+  printOptionsOf,
   productRangeText,
   roleLabel,
   RoleSchema,
@@ -38,6 +39,7 @@ import {
   buildingSumInsured,
   buildingsTotal,
   contentsTotals,
+  extrasTotal,
   fireTotals,
   itemSumInsured,
   missingForRfq,
@@ -176,16 +178,24 @@ function existingColumn(doc: ProposalDoc) {
   const copy = doc.existingPolicy ?? null;
   if (figures) {
     const lines = figures.fireLines.map((line) => ({ group: line.group, value: str(line.amount) }));
+    // The items added on the case: their last year's figures are part of the Fire total.
+    const extras = (doc.fireExtras ?? []).flatMap((extra) =>
+      extra.existing === null ? [] : [{ value: str(extra.existing) }],
+    );
     return {
       header: {
         insurer: figures.insurer,
         policyNumber: figures.policyNumber,
         source: 'DATA_SHEET' as const,
+        netPremium: str(figures.netPremium ?? null),
+        premiumInclGst: str(figures.premiumInclGst ?? null),
+        claims: figures.claims ?? null,
+        changes: figures.changes ?? null,
       },
       fireLine: (group: string) => lines.find((line) => line.group === group)?.value ?? null,
       fireTotal:
-        lines.length > 0
-          ? sumOf(lines.map((line) => new Decimal(line.value ?? '0'))).toFixed()
+        lines.length + extras.length > 0
+          ? sumOf([...lines, ...extras].map((line) => new Decimal(line.value ?? '0'))).toFixed()
           : str(figures.fireTotal),
       section: (code: string) => {
         const entry = figures.sections.find((section) => section.code === code);
@@ -199,6 +209,10 @@ function existingColumn(doc: ProposalDoc) {
       insurer: copy.insurer,
       policyNumber: copy.policyNumber,
       source: 'POLICY_SOFTWARE' as const,
+      netPremium: str(copy.netPremium),
+      premiumInclGst: str(copy.totalPremium),
+      claims: null,
+      changes: null,
     },
     fireLine: (group: string) =>
       copy.fireLines.find((line) => line.group === group)?.sumInsured.toString() ?? null,
@@ -279,6 +293,12 @@ function buildingValues(
 }
 
 /** The API view of a proposal, with live client, location and insurer details. */
+/** Whether the RFQ can go to an insurer: it never has, or only that of an earlier Data Sheet. */
+function isRfqDue(entry: ProposalDoc['insurers'][number], current: number): boolean {
+  if (entry.status === 'NOT_SENT' || !entry.sentAt) return true;
+  return (entry.dataSheetVersion ?? 1) < current;
+}
+
 export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): ProposalRecord {
   const client = context.clients.get(key(doc.clientId));
   const userName = (id: Types.ObjectId | null) =>
@@ -292,11 +312,17 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
     const fire = fireValues(entry);
     const buildings = buildingValues(entry);
     // D1: buildings add to the location's Fire total alongside the fixed items.
-    const fireTotal = sumOf(fire.map(itemSumInsured)).plus(
-      buildingsTotal({ name: location?.name ?? '', fire, buildings }),
-    );
+    const extras = (entry.extras ?? []).map((extra) => ({
+      id: extra.id,
+      amount: str(extra.amount),
+    }));
+    const values = { name: location?.name ?? '', fire, buildings, extras };
+    const fireTotal = sumOf(fire.map(itemSumInsured))
+      .plus(buildingsTotal(values))
+      .plus(extrasTotal(values));
     return {
       entry,
+      extras,
       name: location?.name ?? 'Removed location',
       buildings,
       fire,
@@ -321,6 +347,7 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
         })),
         buildingsTotal: sumOf(buildings.map(buildingSumInsured)).toFixed(),
         fire: fire.map((item) => ({ ...item, sumInsured: itemSumInsured(item).toFixed() })),
+        extras,
         fireTotal: fireTotal.toFixed(),
         hypothecation: entry.hypothecation,
         openStock: entry.openStock,
@@ -336,6 +363,13 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
     new Map(doc.fireOption2.map((line) => [line.group, str(line.amount)])),
     new Map((doc.fireOption3 ?? []).map((line) => [line.group, str(line.amount)])),
     new Map((doc.fireOption1 ?? []).map((line) => [line.group, str(line.amount)])),
+    (doc.fireExtras ?? []).map((extra) => ({
+      id: extra.id,
+      // As the Fire lines: Option 1 is typed on renewals and roll overs only.
+      option1: continuesPolicy(doc.type) ? str(extra.option1) : null,
+      option2: str(extra.option2),
+      option3: str(extra.option3),
+    })),
   );
   const byCode = new Map(doc.sections.map((section) => [section.code, section]));
   const existing = existingColumn(doc);
@@ -351,17 +385,34 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
       ? totals.groups
           .filter((line) => line.group !== 'BUILDING')
           .map((line) => existing.fireLine(line.group))
+          .concat(
+            existing.header.source === 'DATA_SHEET'
+              ? (doc.fireExtras ?? []).map((extra) => str(extra.existing))
+              : [],
+          )
           .filter((val): val is string => val !== null && val !== '')
           .reduce((sum, val) => sum.plus(new Decimal(val)), new Decimal(0))
       : null;
   const existingFireContentsStr =
     existingFireContents && !existingFireContents.isZero() ? existingFireContents.toFixed() : null;
+  // Burglary on the Fire contents splits by location as the contents do; not where a typed
+  // Option 1 replaces the locations' figures, as the split would not add up to it.
+  const contentsSplit = locations.map((location) => ({
+    locationId: location.record.locationId,
+    amount: new Decimal(location.record.fireTotal).minus(location.record.buildingsTotal).toFixed(),
+  }));
+  const contentsSplitAgrees = sumOf(contentsSplit.map((entry) => new Decimal(entry.amount))).equals(
+    contents.proposed1,
+  );
 
   const sections = orderedSections(context).flatMap(({ code, name, active }) => {
     const section = byCode.get(code);
     const included = section?.included ?? false;
     if (!active && !included) return [];
     const basis = hasBasis(code) ? (section?.basis ?? null) : null;
+    // Option 2 and the expiring policy may be on another basis than Option 1.
+    const basis2 = basis ? (section?.basis2 ?? null) : null;
+    const existingBasis = basis ? (section?.existingBasis ?? null) : null;
     // C-3: with a basis, Burglary's sum insured is the Fire contents, so it follows them.
     const fromContents = code === 'BURGLARY' && basis !== null;
     // The same rule for new business, renewal and roll-on (see contentsTotals).
@@ -371,7 +422,8 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
         ? str(section.proposed1)
         : null;
     const proposed2 = fromContents
-      ? (contents.proposed2?.toFixed() ?? null)
+      ? // Another basis for Option 2 is an option of its own, on the same contents.
+        (contents.proposed2?.toFixed() ?? (basis2 ? contents.proposed1.toFixed() : null))
       : section
         ? str(section.proposed2)
         : null;
@@ -401,19 +453,36 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
         lines2: linesRecord(code, section?.lines2),
         existingLines: existingLinesMap,
         basis,
+        basis2,
+        existingBasis,
+        byLocation: fromContents
+          ? contentsSplitAgrees && contentsSplit.length > 1
+            ? contentsSplit
+            : []
+          : (section?.byLocation ?? []).map((entry) => ({
+              locationId: key(entry.locationId),
+              amount: entry.amount.toString(),
+            })),
+        floater: (section?.floater ?? []).map((place) => ({
+          address: place.address,
+          pincode: place.pincode,
+          sumInsured: str(place.sumInsured),
+        })),
         basisAmounts: basis
           ? {
               existing:
                 onBasis(
                   derivedExisting === null ? null : new Decimal(derivedExisting),
-                  basis,
+                  existingBasis ?? basis,
                 )?.toFixed() ?? null,
               proposed1:
                 onBasis(proposed1 === null ? null : new Decimal(proposed1), basis)?.toFixed() ??
                 null,
               proposed2:
-                onBasis(proposed2 === null ? null : new Decimal(proposed2), basis)?.toFixed() ??
-                null,
+                onBasis(
+                  proposed2 === null ? null : new Decimal(proposed2),
+                  basis2 ?? basis,
+                )?.toFixed() ?? null,
             }
           : null,
         covers: coversOf(coverNames.get(code) ?? [], section?.covers),
@@ -459,6 +528,9 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
       : null;
 
   const missing = missingForRfq({ locations, fireProposed1: totals.proposed1, sections, product });
+  if (client && !client.occupancy) {
+    missing.push('Add the client’s occupancy (Masters → Clients): the RFQ prints it.');
+  }
   const anySent = doc.insurers.some((insurer) => hasRfq(insurer.status));
   const stage = stageOf(missing, anySent, doc.stageOverride ?? null);
   const today = istDay(context.now);
@@ -480,7 +552,7 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
     client: {
       id: key(doc.clientId),
       name: client?.name ?? 'Unknown client',
-      gstin: client?.gstin ?? null,
+      gstin: doc.gstin ?? client?.gstin ?? null,
       city: client?.address.city ?? '',
       state: client?.address.state ?? '',
     },
@@ -536,6 +608,18 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
             ? str((doc.fireOption1 ?? []).find((o) => o.group === line.group)!.amount)
             : null,
       })),
+      extras: (doc.fireExtras ?? []).map((extra) => {
+        const line = totals.extras.find((item) => item.id === extra.id);
+        return {
+          id: extra.id,
+          description: extra.description,
+          existing: existing?.header.source === 'DATA_SHEET' ? str(extra.existing) : null,
+          proposed1: line?.proposed1.toFixed() ?? '0',
+          proposed2: line?.proposed2?.toFixed() ?? null,
+          proposed3: line?.proposed3?.toFixed() ?? null,
+          typedOption1: continuesPolicy(doc.type) ? str(extra.option1) : null,
+        };
+      }),
       existing: existing?.fireTotal ?? null,
       proposed1: totals.proposed1.toFixed(),
       proposed2: totals.proposed2?.toFixed() ?? null,
@@ -567,9 +651,13 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
       insurer: claim.insurer,
     })),
     notes: doc.notes,
+    print: printOptionsOf(doc.print),
+    dataSheetVersion: doc.dataSheetVersion ?? 1,
     missing,
-    // Sending the RFQ fixes the figures; a closed case changes no more.
-    locked: anySent || stage === 'CLOSED',
+    issued: anySent,
+    // After the RFQ has gone out the Data Sheet changes as a new version (client review, 28 Dec
+    // 2026); once the case is placed or closed it changes no more.
+    locked: stage === 'PLACED' || stage === 'CLOSED',
     insurers: doc.insurers.map((entry) => {
       const insurer = context.insurers.get(key(entry.insurerId));
       const dueDate = entry.dueDate ?? null;
@@ -587,6 +675,7 @@ export function toProposalRecord(doc: ProposalDoc, context: ProposalContext): Pr
         ),
         active: insurer?.active ?? false,
         status: entry.status,
+        rfqDue: isRfqDue(entry, doc.dataSheetVersion ?? 1),
         sentVia: entry.sentVia ?? (hasRfq(entry.status) ? 'OUTSIDE' : null),
         sentAt: entry.sentAt?.toISOString() ?? null,
         sentBy: entry.sentBy ? userName(entry.sentBy) : null,
@@ -654,6 +743,11 @@ export function toProposalAuditView(record: ProposalRecord) {
           ? ` (${l.buildings.length} buildings, SI ${l.buildingsTotal})`
           : ''),
     ),
+    dataSheetVersion: record.dataSheetVersion,
+    fireExtras: record.fire.extras.map((extra) => `${extra.description}: ${extra.proposed1}`),
+    print: Object.entries(record.print)
+      .filter(([, on]) => on)
+      .map(([name]) => name),
     fireProposed1: record.fire.proposed1,
     fireProposed2: record.fire.proposed2,
     fireProposed3: record.fire.proposed3,

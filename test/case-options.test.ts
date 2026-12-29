@@ -427,6 +427,10 @@ describe('C-2: Existing, Option 1 and Option 2 for every schedule line', () => {
       insurer: 'Example General Insurance, Fort',
       policyNumber: 'EGI/FIRE/2025/0042',
       source: 'POLICY_SOFTWARE',
+      netPremium: '96800',
+      premiumInclGst: '114224',
+      claims: null,
+      changes: null,
     });
     expect(created.body.fire.existing).toBe('150000000');
 
@@ -691,12 +695,11 @@ describe('The RFQ carries the options, basis, covers, product and add-ons', () =
     const insurer = rowOf('Existing Insurer', 1);
     expect(schedule.getCell(insurer, 2).text).toBe('Example General Insurance, Fort');
     expect(insurer).toBe(rowOf('Policy Period', 1) + 1);
-    // C-1: only the chosen policy is shown, under the label Policy.
-    const product = rowOf('Policy', 1);
-    expect(schedule.getCell(product, 2).value).toBe(
-      'Above ₹5 Cr sum insured: Property All Risk (PAR)',
-    );
-    expect(schedule.getRow(product + 1).hidden).toBe(true);
+    // The policy chosen is not printed (client review, 28 Dec 2026).
+    const printed = schedule
+      .getSheetValues()
+      .filter((_, row) => row > 0 && !schedule.getRow(row).hidden);
+    expect(JSON.stringify(printed)).not.toContain('Property All Risk (PAR)');
 
     // C-3: Burglary is the contents; a 75% first-loss row is added and the others hidden.
     const contents = rowOf('All the contents as per Fire section except building');

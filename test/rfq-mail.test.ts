@@ -279,7 +279,7 @@ describe('emailing the RFQ', () => {
       lastMail: { kind: 'RFQ', result: 'DELIVERED' },
     });
     expect(record.stage).toBe('RFQ_SENT');
-    expect(record.locked).toBe(true);
+    expect(record).toMatchObject({ issued: true, locked: false });
     expect(record.activity[0].message).toBe(
       `RFQ emailed to Kavach General, Andheri (quotes@insurer-c.example); quotes due ${formatDate(DUE)}`,
     );
@@ -583,8 +583,9 @@ describe('reminders and responses', () => {
 
   it('records answers as the status table allows, and refuses reminders after one', async () => {
     const id = await sentCase();
-    const notSent = await respond(id, C().id, 'QUOTED').expect(409);
-    expect(notSent.body.message).toContain('has not been sent the RFQ');
+    // Answered without the RFQ mailed from here (client review, 28 Dec 2026).
+    const notSent = await respond(id, C().id, 'QUOTED').expect(200);
+    expect(notSent.body.insurers[2]).toMatchObject({ status: 'QUOTED', sentVia: 'OUTSIDE' });
 
     const declined = await respond(id, B().id, 'DECLINED', '  Outside appetite  ').expect(200);
     expect(declined.body.insurers[1]).toMatchObject({

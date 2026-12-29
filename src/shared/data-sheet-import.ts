@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ObjectIdSchema } from './common.ts';
-import { FIRE_ITEM_KEYS, OTHER_SECTIONS, RISK_DETAIL_FIELDS } from './proposals.ts';
+import { FIRE_GROUPS, FIRE_ITEM_KEYS, OTHER_SECTIONS, RISK_DETAIL_FIELDS } from './proposals.ts';
 
 // Reading the client's own Data Sheet workbook (DS-08): each "data sheet" sheet is one risk
 // location (its Fire lines, hypothecation, stock in the open and risk features); the other
@@ -48,6 +48,10 @@ export const DataSheetImportSchema = z.object({
           amount: Text,
         }),
       ),
+      /** The rows added after item 7, by their description. */
+      extras: z
+        .array(z.object({ description: z.string(), amount: Text, existing: Text }))
+        .default([]),
       hypothecation: Text,
       openStock: Text,
       /** By risk detail key (RISK_DETAIL_FIELDS); only the details the sheet answers. */
@@ -73,6 +77,24 @@ export const DataSheetImportSchema = z.object({
       ),
     }),
   ),
+  /** The Existing column and the expiring policy's details, where the sheet has them. */
+  existing: z
+    .object({
+      insurer: Text,
+      policyNumber: Text,
+      netPremium: Text,
+      premiumInclGst: Text,
+      fireLines: z.array(z.object({ group: z.enum(FIRE_GROUPS), amount: z.string() })),
+      sections: z.array(
+        z.object({
+          code: z.enum(OTHER_SECTIONS),
+          amount: Text,
+          lines: z.record(z.string(), z.string()),
+        }),
+      ),
+    })
+    .nullable()
+    .default(null),
   /** What was read with a doubt, or left out, in words. */
   warnings: z.array(z.string()),
 });

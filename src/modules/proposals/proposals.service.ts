@@ -19,13 +19,19 @@ import {
   isAnnexureSection,
   occupancyCoverDefaults,
   wholeRupees,
+  DEFAULT_PRINT_OPTIONS,
+  NO_RFQ_EDITS,
+  isAwaitingResponse,
   type AuditAction,
+  type DataSheetVersionsResponse,
+  type InsurerStatus,
   type CreateProposalRequest,
   type ExistingPolicyLookup,
   type MoveProposalStageRequest,
   type OtherSection,
   type ProposalOwnersResponse,
   type DataSheetImport,
+  type FloaterImport,
   type ExistingOcr,
   type DataSheetInput,
   type MarkRfqSentRequest,
@@ -53,8 +59,15 @@ import { InsurerModel } from '../insurers/insurer.model.ts';
 import { usersWithPermission } from '../roles/roles.service.ts';
 import { UserModel } from '../users/user.model.ts';
 import type { ExistingPolicyResult, ExistingPolicySource } from './existing-policy-source.ts';
-import { approvedRfq } from '../rfq/rfq-approval.ts';
+import {
+  dataSheetVersion,
+  dataSheetVersions,
+  keepDataSheetVersion,
+  sheetFieldsOf,
+} from '../data-sheet-versions/data-sheet-versions.ts';
+import { approvedRfq, rfqFingerprint } from '../rfq/rfq-approval.ts';
 import { readDataSheetWorkbook } from './data-sheet-import.ts';
+import { readFloaterLocations } from './floater-import.ts';
 import type { ExistingOcrReader } from './existing-ocr-reader.ts';
 import { loadContext, toProposalAuditView, toProposalRecord } from './proposals.mapper.ts';
 import {
@@ -107,8 +120,14 @@ function proposalNotFound(): AppError {
 function locked(): AppError {
   return conflict(
     ERROR_CODES.PROPOSAL_LOCKED,
-    'The RFQ has gone to an insurer, so the Data Sheet can no longer change.',
+    'This case is placed, so its Data Sheet can no longer change.',
   );
+}
+
+/** A closed or placed case changes no more; any other, also after its RFQ has gone out, does. */
+function assertSheetOpen(doc: Pick<ProposalDoc, 'stage'>): void {
+  if (doc.stage === 'CLOSED') throw closed();
+  if (doc.stage === 'PLACED') throw locked();
 }
 
 export function closed(): AppError {
@@ -201,7 +220,7 @@ function sectionsFrom(snapshot: ExistingPolicyDoc | null): ProposalDoc['sections
  * add-ons set for the occupancies of its locations (a location's own, else the client's). Sections
  * switched off in the section master are left out. Empty when the master has no row for them.
  */
-async function occupancyStart(clientTacCode: string, locationIds: readonly string[]) {
+async function occupancyStart(clientTacCodes: readonly string[], locationIds: readonly string[]) {
   const [rows, sections, locations] = await Promise.all([
     catalogItems('occupancy-defaults'),
     catalogItems('sections'),
@@ -210,9 +229,16 @@ async function occupancyStart(clientTacCode: string, locationIds: readonly strin
       { occupancy: 1 },
     ).lean(),
   ]);
+  const main = clientTacCodes.slice(0, 1);
   const codes = locations.length
-    ? [...new Set(locations.map((location) => location.occupancy?.tacCode ?? clientTacCode))]
-    : [clientTacCode];
+    ? [
+        ...new Set(
+          locations.flatMap((location) =>
+            location.occupancy ? [location.occupancy.tacCode] : main,
+          ),
+        ),
+      ]
+    : [...clientTacCodes];
   const start = occupancyCoverDefaults(rows, codes, sections);
   const off = new Set(sections.filter((section) => !section.active).map((section) => section.code));
   return { ...start, sections: start.sections.filter((code) => !off.has(code)) };
@@ -351,6 +377,8 @@ export interface SaveTarget {
   guard?: Record<string, unknown>;
   arrayFilters?: Record<string, unknown>[];
   changed?: () => AppError;
+  /** Work of the same transaction, once the change is made. */
+  also?: (session: mongo.ClientSession) => Promise<void>;
 }
 
 /** Saves the change, keeps the stored stage in step, and writes the audit entry. */
@@ -383,6 +411,7 @@ export async function saveWith(
       },
     ).lean();
     if (!updated) throw target.changed && target.guard ? target.changed() : proposalNotFound();
+    await target.also?.(session);
     const record = await keepStage(updated, session);
     await writeAudit(
       {
@@ -475,25 +504,29 @@ export async function createProposal(
   const client = await ClientModel.findById(input.clientId, {
     name: 1,
     gstin: 1,
+    otherGstins: 1,
     occupancy: 1,
+    otherOccupancies: 1,
   }).lean();
   if (!client) {
     throw validationError([{ location: 'body', path: 'clientId', message: 'Choose a client' }]);
   }
-  // The client's occupancy chooses the starting covers and prints on the RFQ, so a client recorded
-  // without one (e.g. migrated from another system) must have it added before a proposal starts.
-  if (!client.occupancy) {
+  if (input.gstin && ![client.gstin, ...(client.otherGstins ?? [])].includes(input.gstin)) {
     throw validationError([
       {
         location: 'body',
-        path: 'clientId',
-        message:
-          'This client has no occupancy recorded. Add the occupancy on the client (Masters → Clients) before starting a Property proposal.',
+        path: 'gstin',
+        message: 'Choose one of the client’s GST registrations',
       },
     ]);
   }
   await assertClientLocations(client._id, input.locationIds, 'locationIds');
-  const start = await occupancyStart(client.occupancy.tacCode, input.locationIds);
+  // The client's occupancies choose the starting covers. A client recorded without one can still
+  // start a proposal; the RFQ asks for it (`missing`).
+  const start = await occupancyStart(
+    [client.occupancy, ...(client.otherOccupancies ?? [])].flatMap((item) => item?.tacCode ?? []),
+    input.locationIds,
+  );
   const startMessage = occupancyStartMessage(start);
   const userId = new Types.ObjectId(actor.id);
   const ownerId = input.ownerId ? new Types.ObjectId(input.ownerId) : userId;
@@ -541,6 +574,7 @@ export async function createProposal(
           stageOverride: null,
           closedReason: null,
           clientId: client._id,
+          ...(input.gstin && input.gstin !== client.gstin ? { gstin: input.gstin } : {}),
           ownerId,
           dueDate: input.dueDate,
           policyStart: input.policyStart,
@@ -614,8 +648,9 @@ const lineEntries = (values: Partial<Record<string, string | null | undefined>>)
  */
 function existingFiguresOf(input: DataSheetInput, copy: ProposalRecord): ExistingFiguresDoc | null {
   const typed = input.existing;
-  if (!typed || (typed.insurer === null && !hasExistingFigures(input))) return null;
-  const lines = typed.fireLines.filter((line) => line.amount !== null);
+  const hasExtras = input.fireExtras.some((extra) => extra.existing !== null);
+  if (!hasExtras && (!typed || (typed.insurer === null && !hasExistingFigures(input)))) return null;
+  const lines = (typed?.fireLines ?? []).filter((line) => line.amount !== null);
   const sections = input.sections.flatMap((section) => {
     const values = lineEntries(section.existingLines);
     return section.existing === null && values.length === 0
@@ -625,6 +660,13 @@ function existingFiguresOf(input: DataSheetInput, copy: ProposalRecord): Existin
   const rupees = (value: string | null | undefined) => (value ? wholeRupees(value) : null);
   const unchanged =
     copy.existing?.source === 'POLICY_SOFTWARE' &&
+    typed !== null &&
+    !hasExtras &&
+    typed.claims === null &&
+    typed.changes === null &&
+    // A premium left blank is the copy's own.
+    [null, rupees(copy.existing.netPremium)].includes(typed.netPremium) &&
+    [null, rupees(copy.existing.premiumInclGst)].includes(typed.premiumInclGst) &&
     typed.insurer === copy.existing.insurer &&
     typed.policyNumber === copy.existing.policyNumber &&
     copy.fire.groups.every(
@@ -642,13 +684,17 @@ function existingFiguresOf(input: DataSheetInput, copy: ProposalRecord): Existin
     });
   if (unchanged) return null;
   return {
-    insurer: typed.insurer ?? '',
-    policyNumber: typed.policyNumber,
+    insurer: typed?.insurer ?? '',
+    policyNumber: typed?.policyNumber ?? null,
     fireLines: lines.map((line) => ({
       group: line.group,
       amount: toDecimal128(line.amount ?? '0'),
     })),
-    fireTotal: lines.length > 0 ? null : money(typed.fireTotal),
+    fireTotal: lines.length > 0 ? null : money(typed?.fireTotal ?? null),
+    netPremium: money(typed?.netPremium ?? null),
+    premiumInclGst: money(typed?.premiumInclGst ?? null),
+    claims: typed?.claims ?? null,
+    changes: typed?.changes ?? null,
     sections,
   };
 }
@@ -704,7 +750,6 @@ async function checkProductAndAddons(input: DataSheetInput, preview: ProposalRec
   if (issues.length > 0) throw validationError(issues);
 }
 
-/** Replaces the Data Sheet. Not allowed once the RFQ has gone to an insurer. */
 /**
  * Reads the client's Data Sheet workbook for a case (DS-08): the values to fill its Data Sheet
  * form, with warnings. Nothing is saved; a locked or closed case refuses it.
@@ -721,15 +766,13 @@ export async function readExistingFromFile(
       { location: 'params', path: 'id', message: 'Existing figures are read for renewals only.' },
     ]);
   }
-  if (doc.stage === 'CLOSED') throw closed();
-  if (doc.insurers.some((insurer) => hasRfq(insurer.status))) throw locked();
+  assertSheetOpen(doc);
   return reader.read(file);
 }
 
 export async function readDataSheetImport(id: string, data: Buffer): Promise<DataSheetImport> {
   const doc = await loadDoc(id);
-  if (doc.stage === 'CLOSED') throw closed();
-  if (doc.insurers.some((insurer) => hasRfq(insurer.status))) throw locked();
+  assertSheetOpen(doc);
   const result = await readDataSheetWorkbook(data, await recordOf(doc));
   if (!result.ok) {
     throw validationError([{ location: 'body', path: 'file', message: result.message }]);
@@ -737,20 +780,74 @@ export async function readDataSheetImport(id: string, data: Buffer): Promise<Dat
   return result.value;
 }
 
+/** The places a floater covers, read from an uploaded list. Nothing is saved. */
+export async function readFloaterImport(id: string, data: Buffer): Promise<FloaterImport> {
+  assertSheetOpen(await loadDoc(id));
+  return readFloaterLocations(data);
+}
+
+/** The case's fields that make its Data Sheet, as an earlier version keeps them. */
+const SHEET_FIELDS = [
+  'dueDate',
+  'policyStart',
+  'policyEnd',
+  'existingPolicy',
+  'existingFigures',
+  'locations',
+  'fireOption1',
+  'fireOption2',
+  'fireOption3',
+  'fireExtras',
+  'fireCovers',
+  'product',
+  'addons',
+  'sections',
+  'claims',
+  'notes',
+  'print',
+] as const satisfies readonly (keyof ProposalDoc)[];
+
+/** The case with an earlier version of its Data Sheet, for its download. */
+export async function proposalAtVersion(id: string, version?: number): Promise<ProposalRecord> {
+  const doc = await loadDoc(id);
+  const current = doc.dataSheetVersion ?? 1;
+  if (version === undefined || version === current) return recordOf(doc);
+  const sheet = await dataSheetVersion('PROPERTY', doc._id, version);
+  const fields = new Set<string>(SHEET_FIELDS);
+  const rest = Object.fromEntries(Object.entries(doc).filter(([field]) => !fields.has(field)));
+  return recordOf({ ...rest, ...sheet, dataSheetVersion: version } as unknown as ProposalDoc);
+}
+
+/** The versions of a case's Data Sheet. */
+export async function proposalDataSheetVersions(id: string): Promise<DataSheetVersionsResponse> {
+  const doc = await loadDoc(id);
+  return dataSheetVersions('PROPERTY', doc._id, doc.dataSheetVersion ?? 1);
+}
+
+/** What a revised Data Sheet changes: its figures, not only its due date or what it prints. */
+function sheetContent(record: ProposalRecord): string {
+  return rfqFingerprint({ ...record, dueDate: '', print: DEFAULT_PRINT_OPTIONS }, NO_RFQ_EDITS);
+}
+
+/**
+ * Replaces the Data Sheet. Once the RFQ has gone to an insurer, a changed Data Sheet is the next
+ * version, and the one it replaces is kept (client review, 28 Dec 2026).
+ */
 export async function updateDataSheet(
   id: string,
   input: DataSheetInput,
   actor: Actor,
 ): Promise<ProposalRecord> {
   const doc = await loadDoc(id);
-  if (doc.stage === 'CLOSED') throw closed();
-  if (doc.insurers.some((insurer) => hasRfq(insurer.status))) throw locked();
+  assertSheetOpen(doc);
   await assertClientLocations(
     doc.clientId,
     input.locations.map((location) => location.locationId),
     'locations',
   );
   const before = await recordOf(doc);
+  const extraIds = new Set(input.fireExtras.map((extra) => extra.id));
+  const locationIds = new Set(input.locations.map((location) => location.locationId));
   const set: Partial<ProposalDoc> = {
     dueDate: input.dueDate,
     policyStart: input.policyStart,
@@ -781,10 +878,23 @@ export async function updateDataSheet(
           ratePerSqFt: money(item.ratePerSqFt),
           amount: money(item.amount),
         })),
+      extras: location.extras
+        .filter((extra) => extra.amount !== null && extraIds.has(extra.id))
+        .map((extra) => ({ id: extra.id, amount: money(extra.amount) })),
       hypothecation: location.hypothecation,
       openStock: location.openStock,
       risk: location.risk,
     })),
+    fireExtras: input.fireExtras.map((extra) => ({
+      id: extra.id,
+      description: extra.description,
+      // Existing figures are a renewal's only (hard rule, client 16 Nov 2026).
+      existing: continuesPolicy(doc.type) ? money(extra.existing) : null,
+      option1: money(extra.option1),
+      option2: money(extra.option2),
+      option3: money(extra.option3),
+    })),
+    print: input.print,
     fireOption2: input.fireOption2
       .filter((line) => line.amount !== null)
       .map((line) => ({ group: line.group, amount: money(line.amount) })),
@@ -801,10 +911,25 @@ export async function updateDataSheet(
       // D-5: an annexure's rows give the section its sum insured; so do the lines it is made of
       // (FLOP's gross profit, Money's safe and single carrying, Fidelity's and PL's limits).
       const rows = isAnnexureSection(section.code) ? section.annexure : [];
+      // Then the split by location, or a floater's places: the section's total when they are
+      // given and nothing above makes it.
+      const byLocation = section.byLocation.flatMap((entry) =>
+        entry.amount !== null && locationIds.has(entry.locationId)
+          ? [{ locationId: entry.locationId, amount: entry.amount }]
+          : [],
+      );
+      const placed = section.floater.flatMap((place) => place.sumInsured ?? []);
+      const totalOf = (amounts: readonly string[]) =>
+        amounts.length > 0
+          ? amounts.reduce((total, amount) => total.plus(amount), new Decimal(0)).toFixed()
+          : null;
       const proposed1 =
         rows.length > 0
-          ? rows.reduce((total, row) => total.plus(row.sumInsured), new Decimal(0)).toFixed()
-          : (sumOfLines(section.code, section.lines) ?? section.proposed1);
+          ? totalOf(rows.map((row) => row.sumInsured))
+          : (sumOfLines(section.code, section.lines) ??
+            totalOf(byLocation.map((entry) => entry.amount)) ??
+            totalOf(placed) ??
+            section.proposed1);
       // Several lines (Money) add up in Option 2 too; a single line's Option 2 is the section's.
       const proposed2 =
         (SUM_INSURED_LINES[section.code]?.length ?? 0) > 1
@@ -818,6 +943,18 @@ export async function updateDataSheet(
         lines: lineEntries(section.lines),
         lines2: lineEntries(section.lines2),
         basis: hasBasis(section.code) ? section.basis : null,
+        basis2: hasBasis(section.code) ? section.basis2 : null,
+        existingBasis:
+          hasBasis(section.code) && continuesPolicy(doc.type) ? section.existingBasis : null,
+        byLocation: byLocation.map((entry) => ({
+          locationId: new Types.ObjectId(entry.locationId),
+          amount: toDecimal128(entry.amount),
+        })),
+        floater: section.floater.map((place) => ({
+          address: place.address,
+          pincode: place.pincode,
+          sumInsured: money(place.sumInsured),
+        })),
         covers: section.covers,
         annexure: rows.map((row) => ({
           description: row.description,
@@ -845,8 +982,41 @@ export async function updateDataSheet(
   // 16 Nov 2026): new business keeps no existing figures, whatever is sent.
   const copy = await recordOf({ ...doc, ...set, existingFigures: null });
   set.existingFigures = continuesPolicy(doc.type) ? existingFiguresOf(input, copy) : null;
-  await checkProductAndAddons(input, await recordOf({ ...doc, ...set }));
-  return saveWith(doc, set, 'Data Sheet saved', AUDIT_ACTIONS.PROPOSAL_UPDATED, actor, before);
+  const next = await recordOf({ ...doc, ...set });
+  await checkProductAndAddons(input, next);
+  const current = doc.dataSheetVersion ?? 1;
+  const revised = before.issued && sheetContent(next) !== sheetContent(before);
+  if (!revised) {
+    return saveWith(doc, set, 'Data Sheet saved', AUDIT_ACTIONS.PROPOSAL_UPDATED, actor, before);
+  }
+  return saveWith(
+    doc,
+    { ...set, dataSheetVersion: current + 1 },
+    `Data Sheet revised: version ${current + 1}`,
+    AUDIT_ACTIONS.PROPOSAL_UPDATED,
+    actor,
+    before,
+    {
+      // Two people revising at once cannot both make the next version.
+      guard: { dataSheetVersion: doc.dataSheetVersion ?? null },
+      changed: () =>
+        conflict(
+          ERROR_CODES.CONFLICT,
+          'Someone else revised this Data Sheet while you were working. Reload the case and try again.',
+        ),
+      also: (session) =>
+        keepDataSheetVersion(
+          {
+            line: 'PROPERTY',
+            caseId: doc._id,
+            version: current,
+            sheet: sheetFieldsOf(doc, SHEET_FIELDS),
+            replacedBy: new Types.ObjectId(actor.id),
+          },
+          session,
+        ),
+    },
+  );
 }
 
 /** Chooses the insurers (up to five). Insurers the RFQ was sent to stay on the list. */
@@ -903,6 +1073,18 @@ export async function setInsurers(
   );
 }
 
+/**
+ * An insurer's status once the RFQ goes to it: Sent, except where it already answered on this
+ * version of the Data Sheet (its quote was recorded before the RFQ was mailed).
+ */
+export function statusOnceSent(
+  insurer: { status: InsurerStatus; sentAt: Date | string | null; dataSheetVersion?: number },
+  version: number,
+): InsurerStatus {
+  const answered = hasRfq(insurer.status) && !isAwaitingResponse(insurer.status);
+  return answered && (insurer.dataSheetVersion ?? 1) >= version ? insurer.status : 'SENT';
+}
+
 /** Records that the RFQ was emailed to these insurers. The Data Sheet must be complete. */
 export async function markRfqSent(
   id: string,
@@ -934,16 +1116,19 @@ export async function markRfqSent(
   const now = new Date();
   const dueDate = input.dueDate ?? doc.dueDate;
   const sentTo = before.insurers.filter(
-    (insurer) => chosen.has(insurer.insurerId) && insurer.status === 'NOT_SENT',
+    (insurer) => chosen.has(insurer.insurerId) && insurer.rfqDue,
   );
+  const due = new Set(sentTo.map((insurer) => insurer.insurerId));
+  const version = before.dataSheetVersion;
   return saveWith(
     doc,
     {
       insurers: doc.insurers.map((insurer) =>
-        chosen.has(insurer.insurerId.toHexString()) && insurer.status === 'NOT_SENT'
+        due.has(insurer.insurerId.toHexString())
           ? {
               ...insurer,
-              status: 'SENT' as const,
+              status: statusOnceSent(insurer, version),
+              dataSheetVersion: version,
               sentVia: 'OUTSIDE' as const,
               sentAt: now,
               sentBy: new Types.ObjectId(actor.id),
@@ -997,8 +1182,7 @@ export async function refreshExistingPolicy(
   if (!continuesPolicy(doc.type)) {
     throw conflict(ERROR_CODES.CONFLICT, 'Only a renewal has an existing policy.');
   }
-  if (doc.stage === 'CLOSED') throw closed();
-  if (doc.insurers.some((insurer) => hasRfq(insurer.status))) throw locked();
+  assertSheetOpen(doc);
   const client = await ClientModel.findById(doc.clientId, { name: 1, gstin: 1 }).lean();
   if (!client) throw notFound('The proposal’s client no longer exists');
   const result = await source.latest({ gstin: client.gstin, clientName: client.name });

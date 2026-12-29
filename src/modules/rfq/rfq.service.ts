@@ -225,6 +225,44 @@ export async function generateRfq(
   return rfqState(id);
 }
 
+/**
+ * A version's record as it was frozen, with what the record has gained since (28 Dec 2026) blank.
+ * A version from before the print options printed everything, so it still does: what was approved
+ * is what is downloaded and sent.
+ */
+function storedRecord(stored: unknown): ProposalRecord {
+  const record = stored as ProposalRecord;
+  const known: Partial<ProposalRecord> = record;
+  return {
+    ...record,
+    print: known.print ?? {
+      clauses: true,
+      warranties: true,
+      exclusions: true,
+      conditions: true,
+      lastYearPremium: false,
+      lowestPremium: true,
+    },
+    dataSheetVersion: known.dataSheetVersion ?? 1,
+    issued: known.issued ?? false,
+    fire: { ...record.fire, extras: (record.fire as Partial<typeof record.fire>).extras ?? [] },
+    locations: record.locations.map((location) => ({
+      ...location,
+      extras: (location as Partial<typeof location>).extras ?? [],
+    })),
+    sections: record.sections.map((section) => {
+      const saved: Partial<typeof section> = section;
+      return {
+        ...section,
+        basis2: saved.basis2 ?? null,
+        existingBasis: saved.existingBasis ?? null,
+        byLocation: saved.byLocation ?? [],
+        floater: saved.floater ?? [],
+      };
+    }),
+  };
+}
+
 async function versionDoc(id: string, version: number) {
   const doc = await RfqVersionModel.findOne({ proposalId: new Types.ObjectId(id), version }).lean();
   if (!doc) throw notFound(`RFQ v${version} not found`);
@@ -237,7 +275,7 @@ export async function getRfqVersion(id: string, version: number): Promise<RfqVer
   const users = await userNames([doc.createdBy, ...doc.events.map((event) => event.by)]);
   return {
     ...toSummary(doc, users),
-    record: doc.record as unknown as ProposalRecord,
+    record: storedRecord(doc.record),
     edits: doc.edits,
   };
 }
@@ -290,7 +328,7 @@ async function rfqFileOfVersion(
   // the record and edits are the snapshot kept with the version.
   const attribution = await rfqAttributionFor(doc);
   const file = await rfqFileFor(
-    doc.record as unknown as ProposalRecord,
+    storedRecord(doc.record),
     format,
     defaultGstRatePercent,
     doc.edits,

@@ -2,6 +2,7 @@ import {
   FIRE_GROUPS,
   FIRE_ITEM_HEADINGS,
   FIRE_ITEMS,
+  FIRST_FIRE_EXTRA_NUMBER,
   HYPOTHECATION_LABEL,
   OPEN_STOCK_LABEL,
   formatIndianNumber,
@@ -37,7 +38,7 @@ const sumOf = (values: readonly string[]) =>
   values.reduce((total, value) => total.plus(value), new Decimal(0));
 const grouped = (value: string) => formatIndianNumber(value, value.includes('.') ? 2 : 0);
 /** "(10,500 sq ft × ₹1,500 per sq ft)" when both are given. */
-const measure = (sqFt: string | null, rate: string | null) =>
+export const measure = (sqFt: string | null, rate: string | null) =>
   sqFt && rate ? ` (${grouped(sqFt)} sq ft × ₹${grouped(rate)} per sq ft)` : '';
 
 /**
@@ -162,6 +163,17 @@ export function burglaryContentsLines(record: ProposalRecord): BreakdownRow[] {
       });
     }
   }
+  record.fire.extras.forEach((extra, index) => {
+    if (![extra.existing, extra.proposed1, extra.proposed2].some(isFilled)) return;
+    rows.push({
+      kind: 'item',
+      number: String(FIRST_FIRE_EXTRA_NUMBER + index),
+      label: extra.description,
+      existing: extra.existing,
+      proposed1: extra.proposed1,
+      proposed2: extra.proposed2,
+    });
+  });
   if (rows.length === 0) return [];
   rows.push({
     kind: 'total',

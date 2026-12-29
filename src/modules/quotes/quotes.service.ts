@@ -199,6 +199,10 @@ function toVersion(
   const gstRatePercent = doc.gstRatePercent.toString();
   const capacityPercent = str(doc.capacityPercent);
   const terms = doc.terms.map((term) => ({ name: term.name, accepted: term.accepted }));
+  const expectation = quoteExpectation(record, doc.option);
+  // A section the Data Sheet was revised to leave out after this quote is not in its totals, so
+  // the quote, the QCR and the placement slip agree; the deviations say so.
+  const asked = new Set<string>(expectation.sections.map((section) => section.code));
   return {
     id: doc._id.toHexString(),
     insurerId: doc.insurerId.toHexString(),
@@ -216,9 +220,12 @@ function toVersion(
       return attachment ? [attachment] : [];
     }),
     gstRatePercent,
-    totals: quoteTotals(sections, gstRatePercent),
+    totals: quoteTotals(
+      sections.filter((section) => asked.has(section.code)),
+      gstRatePercent,
+    ),
     deviations: quoteDeviations(
-      quoteExpectation(record, doc.option),
+      expectation,
       { sections, terms, capacityPercent, validUntil: doc.validUntil },
       record.policyStart,
     ),
@@ -323,8 +330,14 @@ export async function recordQuote(
   const record = await recordOf(doc);
   const insurer = insurerOf(record, insurerId);
   const name = `${insurer.company}, ${insurer.branch}`;
-  if (insurer.status === 'NOT_SENT') {
-    throw conflict(ERROR_CODES.CONFLICT, `${name} has not been sent the RFQ yet.`);
+  // The RFQ may have reached the insurer another way, so its quote is taken without a mail from
+  // here (client review, 28 Dec 2026); the Data Sheet it quotes on must be complete.
+  if (insurer.status === 'NOT_SENT' && record.missing.length > 0) {
+    throw conflict(
+      ERROR_CODES.DATA_SHEET_INCOMPLETE,
+      'Finish the Data Sheet before recording a quote.',
+      { missing: record.missing },
+    );
   }
   const issues: { location: 'body'; path: string; message: string }[] = [];
   if (!quoteOptionsOf(record).includes(input.option)) {
@@ -423,6 +436,9 @@ export async function recordQuote(
           ...(moveToQuoted
             ? {
                 'insurers.$[target].status': 'QUOTED',
+                ...(insurer.sentAt
+                  ? {}
+                  : { 'insurers.$[target].dataSheetVersion': record.dataSheetVersion }),
                 'insurers.$[target].response': {
                   status: 'QUOTED',
                   note: null,
